@@ -22,7 +22,7 @@ setup() {
     awk -F';' '{ split($71, p99, "="); printf "[fio] since start: write iops=%s KB/s=%s clat_p99_us=%s\n", $49, $48, p99[2]; fflush() }'
 }
 
-teardown() { pkill -f 'fio --name=lab-fsync' 2>/dev/null; sleep 1; rm -rf "$DIR"; }
+teardown() { stop_procs 'fio --name=lab-fsync'; rm -rf "$DIR"; }
 
 verify() {
   local disk; disk=$(parent_disk "$(disk_of "$LAB_TMP")")

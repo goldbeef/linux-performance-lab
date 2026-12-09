@@ -192,12 +192,26 @@ tracepoint_count() {
   perf stat -x, -e "$1" -a -- sleep "$2" 2>&1 | awk -F, -v e="$1" '$3 == e { print $1 + 0 }'
 }
 
+# stop_procs PATTERN: for teardown. Stop processes whose command line matches
+# PATTERN (pkill -f): TERM, up to 5 s to exit, then KILL. fio runs its job in a
+# new session, out of reach of the process-group kill, and a job blocked in
+# heavy writeback throttling has been seen to outlive a single TERM.
+stop_procs() {
+  local i
+  pkill -f -- "$1" 2>/dev/null || return 0
+  for i in $(seq 50); do pgrep -f -- "$1" >/dev/null || return 0; sleep 0.1; done
+  pkill -KILL -f -- "$1" 2>/dev/null; sleep 0.5
+  ! pgrep -f -- "$1" >/dev/null
+}
+
 # lab_ready: called by setup() once its preparation (writing scratch files,
-# filling caches) is done and the fault is running. lab waits for it before the
-# warmup, because preparation takes seconds on a fast disk and minutes on a slow
-# one. teardown() should call lab_unready.
-lab_ready() { mkdir -p "$LAB_STATE"; touch "$LAB_STATE/ready"; }
-lab_unready() { rm -f "$LAB_STATE/ready"; }
+# filling caches) is done and the fault is running. A scenario that calls it
+# declares "# ready: SECONDS" in its header; the runner (lab, or perfdiag eval)
+# passes READY_FILE and waits for it before the warmup, because preparation
+# takes seconds on a fast disk and minutes on a slow one. teardown() should
+# call lab_unready.
+lab_ready() { [ -z "${READY_FILE:-}" ] || touch "$READY_FILE"; }
+lab_unready() { [ -z "${READY_FILE:-}" ] || rm -f "$READY_FILE"; }
 
 # expect_gt LABEL VALUE THRESHOLD: print evidence, succeed when VALUE > THRESHOLD.
 expect_gt() {

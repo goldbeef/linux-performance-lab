@@ -6,6 +6,7 @@
 # pid: lab-thpalloc
 # requires: fio
 # warmup: 8
+# ready: 900
 #@ category: memory
 #@ observe: grep -E 'compact_stall|thp_fault' /proc/vmstat   # run twice
 #@ observe: cat /sys/kernel/mm/transparent_hugepage/defrag
@@ -44,6 +45,6 @@ setup() {
   exec "$b" -s 1G
 }
 
-teardown() { lab_unready; pkill -f 'fio --name=lab-thpfill' 2>/dev/null; restore_choice "$THP/defrag"; restore_choice "$THP/enabled"; rm -rf "$DIR"; }
+teardown() { lab_unready; stop_procs 'fio --name=lab-thpfill'; restore_choice "$THP/defrag"; restore_choice "$THP/enabled"; rm -rf "$DIR"; }
 
 verify() { expect_gt "compact_stall growth in 3s" "$(delta 3 vmstat_get compact_stall)" 20; }

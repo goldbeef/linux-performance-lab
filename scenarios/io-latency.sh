@@ -23,7 +23,7 @@ setup() {
     awk -F';' '{ split($71, p99, "="); printf "[fio] since start: write iops=%s lat_mean_us=%.0f clat_p99_us=%s\n", $49, $81, p99[2]; fflush() }'
 }
 
-teardown() { pkill -f 'fio --name=lab-randwrite' 2>/dev/null; sleep 1; rm -rf "$DIR"; }
+teardown() { stop_procs 'fio --name=lab-randwrite'; rm -rf "$DIR"; }
 
 # PSI io stays near 0 here: fio waits for libaio completions outside
 # io_schedule(), so it is not counted as an IO stall. Device busy time is the

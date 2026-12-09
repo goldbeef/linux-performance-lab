@@ -6,6 +6,7 @@
 # pid: stress-ng-vm
 # requires: stress-ng fio
 # warmup: 12
+# ready: 900
 #@ category: memory
 #@ observe: vmstat 1         # free low, bi high, cache not growing
 #@ observe: cat /proc/pressure/memory
@@ -37,7 +38,7 @@ setup() {
     awk -F';' '{ printf "[fio] since start: buffered read MB/s=%.0f\n", $7 / 1024; fflush() }'
 }
 
-teardown() { lab_unready; pkill -f 'fio --name=lab-memread' 2>/dev/null; sleep 1; rm -rf "$DIR"; }
+teardown() { lab_unready; stop_procs 'fio --name=lab-memread'; rm -rf "$DIR"; }
 
 pgscan() { awk '$1 ~ /^pgscan_(kswapd|direct)$/ { s += $2 } END { print s + 0 }' /proc/vmstat; }
 verify() {

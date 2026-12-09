@@ -6,6 +6,7 @@
 # pid: fio --name=lab-pcthrash
 # requires: fio
 # warmup: 8
+# ready: 900
 #@ category: memory
 #@ tags: cgroup
 #@ observe: grep -E '^(file|pgmajfault|workingset_refault_file) ' /sys/fs/cgroup/lab-pcthrash/memory.stat

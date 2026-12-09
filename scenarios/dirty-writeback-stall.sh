@@ -32,8 +32,7 @@ setup() {
 # Restore the ratios last when they were the active setting (bytes were 0).
 teardown() {
   local p
-  # fio runs its job in a new session, out of reach of the process group kill.
-  pkill -f 'fio --name=lab-dirty-victim' 2>/dev/null; sleep 1
+  stop_procs 'fio --name=lab-dirty-victim'
   for p in dirty_bytes dirty_background_bytes; do
     if [ "$(cat "$(_orig "$(sysctl_path vm.$p)")" 2>/dev/null)" = 0 ]; then rm -f "$(_orig "$(sysctl_path vm.$p)")"; else restore_sysctl vm.$p; fi
   done
