@@ -1,0 +1,6 @@
+# VM login script (contains credentials)
+login.ex
+# build output and per-run records
+bin/
+runs/
+.DS_Store

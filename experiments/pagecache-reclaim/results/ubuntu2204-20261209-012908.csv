@@ -1,0 +1,12 @@
+# experiment: pagecache-reclaim
+# date: 2026-12-09T01:29:08+00:00
+# kernel: 6.8.0-149-generic aarch64
+# cpu: Apple  x 4
+# virtualization: none
+# memory: 3.7 GiB
+# thp: always [madvise] never
+# governor: n/a
+# repeat: 5
+condition,p50_ms_median,p50_min,p50_max,p99_ms_median,p99_min,p99_max,max_ms_median,pgscan_direct_per_run
+idle cgroup,9.8,9.6,11.2,14.9,11.4,22.1,17.1,0
+page cache full (reader running),13.9,13.1,15.1,15.8,14.9,17.1,17.3,894190

@@ -1,0 +1,33 @@
+# thp
+
+**Question:** what do transparent huge pages change, for random memory access and for page faults?
+
+## Method
+
+`exp-ptrchase` maps a buffer aligned to 2 MiB and calls `madvise(MADV_HUGEPAGE)` or `madvise(MADV_NOHUGEPAGE)` on it. It measures two things:
+
+- **First touch:** the time to write one byte per 4 KiB page of the whole buffer, i.e. the page faults. With huge pages one fault maps 2 MiB (but must zero 2 MiB).
+- **Random access:** a pointer chase with one node per cache line, linked in a random cycle, so every load depends on the previous one and usually lands on a different page. The time per load includes TLB misses and page walks; huge pages cover 512 times more memory per TLB entry.
+
+Buffer sizes 64M, 256M and 1G. `huge_pct` is the share of the buffer actually backed by huge pages (from `smaps_rollup`). If the system is short of free 2 MiB blocks it will be lower; see the `thp-compaction` scenario for what that costs.
+
+```bash
+./lab exp run thp            # SIZES="64M 256M 1G" REPEAT=5
+```
+
+## Results
+
+Test VM: VirtualBox on Apple silicon, 4 vCPU, 3.7 GiB, Ubuntu 22.04, kernel 6.8.0-149 aarch64, 2026-12-09. A VM shares its host's cache and memory system, so treat these as one data point, not as properties of the CPU. THP `enabled=madvise`.
+
+| buffer | ns per random load, 4k | huge | saving | first touch ms, 4k | huge | huge_pct |
+| --- | --- | --- | --- | --- | --- | --- |
+| 64M | 93.5 | 72.7 | 22% | 7.6 | 1.0 | 100 |
+| 256M | 112.4 | 93.1 | 17% | 36.1 | 5.3 | 100 |
+| 1G | 124.7 | 102.0 | 18% | 120.1 | 18.7 | 100 |
+
+Median of 5 runs ([CSV](results/ubuntu2204-20261209-012754.csv)).
+
+- Random access gets about 20 ns (17–22%) faster per load with huge pages at every size: the TLB miss and page walk shrink, the DRAM access stays. In a VM every TLB miss walks two levels of page tables (guest and host), so bare metal may show a smaller gain.
+- Faulting the buffer in is 6–7× faster: one fault maps 2 MiB instead of 4 KiB, 512 times fewer faults.
+- The flip side is in the `thp-compaction` scenario: when no free 2 MiB block exists, `defrag=always` makes these same faults stall in compaction.
+

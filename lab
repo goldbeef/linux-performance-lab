@@ -1,0 +1,378 @@
+#!/usr/bin/env bash
+# lab: entry point of the Linux performance lab.
+#
+#   lab list [-c CATEGORY] [-t TAG]     list fault scenarios
+#   lab info NAME                       symptom, root cause, what to observe
+#   sudo lab run NAME [-d SEC] [-y] [-q] inject a fault until SEC elapse or Ctrl-C
+#   sudo lab verify [NAME...] [-d SEC]  self-test: does each fault really happen?
+#   sudo lab stop                       stop the running scenario and clean up
+#   lab check                           what this host supports
+#   sudo lab setup                      install the tools and build the demos
+#   lab exp list | sudo lab exp run NAME [ARGS]   quantified experiments
+set -uo pipefail
+
+LAB_ROOT=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+export LAB_ROOT
+SCEN_DIR=$LAB_ROOT/scenarios
+EXP_DIR=$LAB_ROOT/experiments
+RUN_STATE=/run/linux-perf-lab
+CATEGORIES="cpu memory disk network baseline"
+
+die() { echo "lab: $*" >&2; exit 1; }
+bold() { if [ -t 1 ]; then printf '\033[1m%s\033[0m' "$*"; else printf '%s' "$*"; fi; }
+
+# ---------- scenario headers ----------
+
+header() { awk '!/^#/ { exit } { print }' "$1"; }
+hdr() { header "$1" | sed -n "s/^# $2: \{0,1\}//p"; }    # perfdiag keys: "# key: value"
+meta() { header "$1" | sed -n "s/^#@ $2: \{0,1\}//p"; }  # lab-only keys:  "#@ key: value"
+scen_file() { local f=$SCEN_DIR/$1.sh; [ -f "$f" ] || die "no such scenario: $1 (see: lab list)"; echo "$f"; }
+scen_names() { local f; for f in "$SCEN_DIR"/*.sh; do basename "$f" .sh; done; }
+
+missing_requires() {
+  local c out=""
+  for c in $(hdr "$1" requires); do command -v "$c" >/dev/null || out="$out $c"; done
+  echo "${out# }"
+}
+
+# scen_call FILE FUNC: run a scenario function in a fresh bash, if defined.
+scen_call() {
+  bash -c 'source "$1" || exit 99; declare -F "$2" >/dev/null || exit 98; "$2"' lab "$1" "$2"
+}
+
+# preflight FILE: prints a reason and fails when the scenario cannot run here.
+preflight() {
+  local f=$1 miss out rc
+  [ "$(uname -s)" = Linux ] || { echo "not Linux"; return 1; }
+  [ "$(id -u)" = 0 ] || { echo "needs root (sudo -E $0 ...)"; return 1; }
+  miss=$(missing_requires "$f")
+  [ -z "$miss" ] || { echo "missing: $miss (try: sudo $0 setup)"; return 1; }
+  out=$(scen_call "$f" check 2>&1); rc=$?
+  case $rc in 0|98) return 0 ;; *) echo "${out:-check() failed}"; return 1 ;; esac
+}
+
+# give_back PATH...: under sudo, hand files we created back to the real user.
+give_back() { [ -z "${SUDO_UID:-}" ] || chown -R "$SUDO_UID:${SUDO_GID:-$SUDO_UID}" "$@" 2>/dev/null; true; }
+
+# build: compile the C demos if a compiler is present.
+build() {
+  command -v cc >/dev/null || return 0
+  make -s -C "$LAB_ROOT" >/dev/null || die "build failed (make -C $LAB_ROOT)"
+  give_back "$LAB_ROOT/bin"
+}
+
+json_str() {
+  local s=${1//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\t'/ }; s=${s//$'\n'/\\n}
+  printf '"%s"' "$s"
+}
+
+# ---------- list / info ----------
+
+cmd_list() {
+  local cat_f="" tag_f="" c n f cat tags desc miss
+  while getopts "c:t:" o; do case $o in c) cat_f=$OPTARG ;; t) tag_f=$OPTARG ;; *) exit 2 ;; esac; done
+  for c in $CATEGORIES; do
+    [ -z "$cat_f" ] || [ "$cat_f" = "$c" ] || continue
+    local printed=0
+    for n in $(scen_names); do
+      f=$SCEN_DIR/$n.sh
+      cat=$(meta "$f" category); [ "$cat" = "$c" ] || continue
+      tags=$(meta "$f" tags)
+      [ -z "$tag_f" ] || [[ " $tags " == *" $tag_f "* ]] || continue
+      [ $printed = 1 ] || { echo; bold "$c"; echo; printed=1; }
+      desc=$(hdr "$f" description)
+      miss=$(missing_requires "$f")
+      printf '  %-26s %-10s %s%s\n' "$n" "${tags:--}" "$desc" "${miss:+  [missing: $miss]}"
+    done
+  done
+}
+
+cmd_info() {
+  [ $# -ge 1 ] || die "usage: lab info NAME"
+  local f; f=$(scen_file "$1")
+  local line tags
+  tags=$(meta "$f" tags)
+  echo "$(bold "$1")  [$(meta "$f" category)${tags:+, $tags}]"
+  echo "  $(hdr "$f" description)"
+  echo; bold "Symptom (what a user would report)"; echo
+  echo "  $(hdr "$f" symptom | sed 's/^$/(none: health check)/')"
+  echo; bold "Root cause"; echo
+  hdr "$f" root_cause | fold -s -w 100 | sed 's/^/  /'
+  echo; bold "A diagnosis must mention (one per line, any alternative)"; echo
+  hdr "$f" expect | sed 's/^/  /'
+  if [ -n "$(meta "$f" observe)" ]; then echo; bold "Watch it"; echo; meta "$f" observe | sed 's/^/  $ /'; fi
+  if [ -n "$(meta "$f" changes)" ]; then echo; bold "System changes (undone afterwards)"; echo; meta "$f" changes | sed 's/^/  - /'; fi
+  line=$(hdr "$f" requires); [ -z "$line" ] || { echo; echo "Requires: $line"; }
+}
+
+# ---------- run ----------
+
+# leftovers: what a scenario failed to undo. Prints one line per problem.
+leftovers() {
+  local st=${LAB_STATE:-/var/tmp/linux-perf-lab} f
+  for f in "$st"/orig*; do [ -e "$f" ] && echo "not restored: $(basename "$f" | sed 's/^orig//; s/_/\//g')"; done
+  for f in /sys/fs/cgroup/lab-*; do [ -d "$f" ] && echo "cgroup left: $f"; done
+  tc qdisc show dev lo 2>/dev/null | grep -q netem && echo "netem qdisc left on lo"
+  command -v iptables-save >/dev/null && [ "$(iptables-save 2>/dev/null | grep -c -- '--comment lab-')" != 0 ] &&
+    echo "iptables rules left: $(iptables-save | grep -c -- '--comment lab-') with comment lab-*"
+  pgrep -f "^$LAB_ROOT/bin/lab-" >/dev/null && echo "processes left: $(pgrep -f "^$LAB_ROOT/bin/lab-" | tr '\n' ' ')"
+  [ -n "$(ls -A "$st/data" 2>/dev/null)" ] && echo "scratch data left: $(ls "$st/data" | tr '\n' ' ')"
+  true
+}
+
+SETUP_PID="" RUN_FILE="" RUN_DIR="" TAIL_PID="" FINISHED=0 VERIFY_RESULT=none START_TS=""
+
+finish() {
+  [ "$FINISHED" = 0 ] || return 0
+  FINISHED=1
+  trap - INT TERM
+  [ -z "$TAIL_PID" ] || kill "$TAIL_PID" 2>/dev/null
+  if [ -n "$SETUP_PID" ]; then
+    kill -TERM -- "-$SETUP_PID" 2>/dev/null
+    local i
+    for i in $(seq 30); do kill -0 -- "-$SETUP_PID" 2>/dev/null || break; sleep 0.1; done
+    kill -KILL -- "-$SETUP_PID" 2>/dev/null
+  fi
+  echo "[lab] teardown" >> "$RUN_DIR/setup.log"
+  timeout 120 bash -c 'source "$1"; teardown' lab "$RUN_FILE" >> "$RUN_DIR/setup.log" 2>&1 ||
+    echo "lab: teardown failed, see $RUN_DIR/setup.log" >&2
+  rm -f "$RUN_STATE/current"
+  local left; left=$(leftovers)
+  if [ -n "$left" ]; then
+    echo "$left" | sed 's/^/lab: LEFTOVER: /' >&2
+    echo "$left" > "$RUN_DIR/leftovers.txt"
+    VERIFY_RESULT=dirty
+  fi
+  write_meta "$(date -Is)"
+  give_back "$RUN_DIR"
+}
+
+write_meta() {
+  local f=$RUN_FILE
+  {
+    echo "{"
+    echo "  \"name\": $(json_str "$(basename "$f" .sh)"),"
+    echo "  \"category\": $(json_str "$(meta "$f" category)"),"
+    echo "  \"tags\": $(json_str "$(meta "$f" tags)"),"
+    echo "  \"description\": $(json_str "$(hdr "$f" description)"),"
+    echo "  \"symptom\": $(json_str "$(hdr "$f" symptom)"),"
+    echo "  \"root_cause\": $(json_str "$(hdr "$f" root_cause | paste -sd' ' -)"),"
+    echo "  \"pid\": $(json_str "${SCEN_PID:-}"),"
+    echo "  \"verify\": $(json_str "$VERIFY_RESULT"),"
+    echo "  \"start\": $(json_str "$START_TS"),"
+    echo "  \"end\": $(json_str "${1:-}"),"
+    echo "  \"host\": $(json_str "$(hostname)"),"
+    echo "  \"kernel\": $(json_str "$(uname -r)"),"
+    echo "  \"cpus\": $(nproc)"
+    echo "}"
+  } > "$RUN_DIR/meta.json"
+}
+
+# run_one NAME MODE DURATION YES QUIET  (MODE: run | verify)
+run_one() {
+  local name=$1 mode=$2 dur=$3 yes=$4 quiet=$5
+  local f reason warmup pidpat t0 rc
+  f=$(scen_file "$name")
+  if ! reason=$(preflight "$f"); then
+    echo "skip $name: $reason"
+    return 2
+  fi
+  mkdir -p "$RUN_STATE"
+  if [ -f "$RUN_STATE/current" ]; then
+    local cur; read -r cur _ runner _ < "$RUN_STATE/current"
+    if kill -0 "$runner" 2>/dev/null; then die "scenario '$cur' is still running (lab stop)"; fi
+    rm -f "$RUN_STATE/current"
+  fi
+  if [ "$mode" = run ] && [ "$yes" = 0 ] && [ -n "$(meta "$f" changes)" ] && [ -t 0 ]; then
+    echo "This scenario will (and undo afterwards):"
+    meta "$f" changes | sed 's/^/  - /'
+    read -r -p "Continue? [y/N] " a; [[ $a == [yY]* ]] || return 1
+  fi
+  build
+
+  RUN_FILE=$f FINISHED=0 VERIFY_RESULT=none SCEN_PID="" TAIL_PID=""
+  START_TS=$(date -Is)
+  RUN_DIR=$LAB_ROOT/runs/$(date +%Y%m%d-%H%M%S)-$name
+  mkdir -p "$RUN_DIR"
+  give_back "$LAB_ROOT/runs"
+  write_meta ""
+
+  # setsid: setup gets its own session and process group (pgid == pid), so
+  # Ctrl-C reaches only us and we can kill everything setup started at once.
+  setsid bash -c 'source "$1"; setup' lab "$f" > "$RUN_DIR/setup.log" 2>&1 < /dev/null &
+  SETUP_PID=$!
+  echo "$name $SETUP_PID $$ $RUN_DIR" > "$RUN_STATE/current"
+  trap 'echo; echo "[lab] interrupted, cleaning up"; finish; exit 130' INT TERM
+
+  echo "$(bold "$name"): $(hdr "$f" description)"
+  [ "$quiet" = 1 ] || { tail -n +1 -f "$RUN_DIR/setup.log" 2>/dev/null | sed -u 's/^/  | /' & TAIL_PID=$!; }
+
+  warmup=$(hdr "$f" warmup); warmup=${warmup:-3}
+  t0=$SECONDS
+  while [ $((SECONDS - t0)) -lt "$warmup" ]; do
+    kill -0 "$SETUP_PID" 2>/dev/null || break
+    sleep 1
+  done
+  if ! kill -0 "$SETUP_PID" 2>/dev/null; then
+    echo "lab: setup exited early; see $RUN_DIR/setup.log" >&2
+    VERIFY_RESULT=error
+    finish; return 1
+  fi
+
+  pidpat=$(hdr "$f" pid)
+  [ -z "$pidpat" ] || SCEN_PID=$(pgrep -n -f "$pidpat" || true)
+
+  if bash -c 'source "$1"; declare -F verify >/dev/null' lab "$f"; then
+    timeout 60 bash -c 'source "$1"; verify' lab "$f" > "$RUN_DIR/verify.txt" 2>&1; rc=$?
+    if [ $rc = 0 ]; then VERIFY_RESULT=pass; else VERIFY_RESULT=fail; fi
+    sed 's/^/  [verify] /' "$RUN_DIR/verify.txt"
+    echo "  [verify] => $VERIFY_RESULT"
+  fi
+
+  if [ "$mode" = run ]; then
+    [ -z "$SCEN_PID" ] || echo "  [lab] suspect process: PID $SCEN_PID ($pidpat)"
+    if [ -n "$(meta "$f" observe)" ]; then echo "  [lab] try in another terminal:"; meta "$f" observe | sed 's/^/  [lab]   $ /'; fi
+    echo "  [lab] running for ${dur}s (Ctrl-C to stop early); log: $RUN_DIR/setup.log"
+    t0=$SECONDS
+    while [ $((SECONDS - t0)) -lt "$dur" ] && kill -0 "$SETUP_PID" 2>/dev/null; do sleep 1; done
+    kill -0 "$SETUP_PID" 2>/dev/null || echo "lab: setup exited before the end; see $RUN_DIR/setup.log" >&2
+  fi
+  finish
+  echo "  [lab] cleaned up; record: $RUN_DIR"
+  case $VERIFY_RESULT in fail|error|dirty) return 1 ;; esac
+}
+
+cmd_run() {
+  [ $# -ge 1 ] || die "usage: lab run NAME [-d SECONDS] [-y] [-q]"
+  local name=$1; shift
+  local dur=300 yes=0 quiet=0
+  while getopts "d:yq" o; do case $o in d) dur=$OPTARG ;; y) yes=1 ;; q) quiet=1 ;; *) exit 2 ;; esac; done
+  run_one "$name" run "$dur" "$yes" "$quiet"
+}
+
+# settle: wait (max 30s) until the previous scenario's load has drained.
+settle() {
+  local i cpu
+  for i in $(seq 30); do
+    cpu=$(awk '$1 == "some" { split($2, a, "="); print int(a[2]) }' /proc/pressure/cpu 2>/dev/null || echo 0)
+    [ "${cpu:-0}" -lt 10 ] && return 0
+    sleep 1
+  done
+}
+
+cmd_verify() {
+  local names=() quiet=1 n rc res=()
+  while [ $# -gt 0 ]; do
+    case $1 in -v) quiet=0 ;; -*) die "usage: lab verify [NAME...] [-v]" ;; *) names+=("$1") ;; esac
+    shift
+  done
+  [ ${#names[@]} -gt 0 ] || mapfile -t names < <(scen_names)
+  for n in "${names[@]}"; do
+    settle
+    run_one "$n" verify 0 1 "$quiet"; rc=$?
+    case $rc in 0) res+=("PASS $n") ;; 2) res+=("SKIP $n") ;; *) res+=("FAIL $n") ;; esac
+  done
+  echo; bold "verify summary"; echo
+  printf '  %s\n' "${res[@]}"
+  local fails; fails=$(printf '%s\n' "${res[@]}" | grep -c '^FAIL')
+  printf '  pass %d, fail %d, skip %d\n' "$(printf '%s\n' "${res[@]}" | grep -c '^PASS')" "$fails" \
+    "$(printf '%s\n' "${res[@]}" | grep -c '^SKIP')"
+  [ "$fails" = 0 ]
+}
+
+cmd_stop() {
+  [ -f "$RUN_STATE/current" ] || { echo "nothing is running"; return 0; }
+  local name pgid runner dir
+  read -r name pgid runner dir < "$RUN_STATE/current"
+  if kill -0 "$runner" 2>/dev/null; then
+    kill -TERM "$runner"
+    echo "asked the runner of '$name' (PID $runner) to stop and clean up"
+  else
+    echo "runner of '$name' is gone; cleaning up myself"
+    RUN_FILE=$(scen_file "$name") RUN_DIR=$dir SETUP_PID=$pgid FINISHED=0
+    finish
+  fi
+}
+
+# ---------- check / setup ----------
+
+cmd_check() {
+  local yn
+  yn() { if eval "$1" >/dev/null 2>&1; then echo yes; else echo "no${2:+ ($2)}"; fi; }
+  bold "host"; echo
+  echo "  kernel        $(uname -sr) $(uname -m)"
+  echo "  cpus / memory $(nproc) / $(awk '/MemTotal/ { printf "%.1f GiB", $2 / 1048576 }' /proc/meminfo 2>/dev/null)"
+  echo "  root          $([ "$(id -u)" = 0 ] && echo yes || echo 'no (some checks are skipped)')"
+  echo "  cgroup v2     $(yn '[ -f /sys/fs/cgroup/cgroup.controllers ]')"
+  echo "  PSI           $(yn '[ -r /proc/pressure/cpu ] && cat /proc/pressure/cpu' 'boot with psi=1')"
+  echo "  THP           $(cat /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null || echo n/a)"
+  echo "  NUMA nodes    $(ls -d /sys/devices/system/node/node[0-9]* 2>/dev/null | wc -l)"
+  echo "  cpufreq       $(yn '[ -w /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor ]' 'not writable or absent, usual in VMs')"
+  echo "  sch_netem     $(yn 'modprobe -n sch_netem || lsmod | grep -q sch_netem')"
+  echo "  nf_conntrack  $(yn 'modprobe -n nf_conntrack || [ -d /proc/sys/net/netfilter ]')"
+  echo; bold "tools"; echo
+  local t
+  for t in stress-ng fio iperf3 netperf netserver cyclictest tc iptables numactl cc make perf bpftrace; do
+    printf '  %-12s %s\n' "$t" "$(command -v "$t" || echo MISSING)"
+  done
+  echo; bold "scenarios"; echo
+  local n f r ok=0 skip=0
+  for n in $(scen_names); do
+    f=$SCEN_DIR/$n.sh
+    if r=$(preflight "$f"); then ok=$((ok + 1)); else printf '  %-26s %s\n' "$n" "$r"; skip=$((skip + 1)); fi
+  done
+  echo "  runnable: $ok, not runnable: $skip"
+}
+
+cmd_setup() {
+  [ "$(id -u)" = 0 ] || die "run as root"
+  if command -v apt-get >/dev/null; then
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -q
+    apt-get install -y -q stress-ng fio iperf3 netperf rt-tests sysstat gcc make iproute2 iptables numactl \
+      conntrack rsync
+    apt-get install -y -q "linux-tools-$(uname -r)" bpftrace || echo "lab: perf/bpftrace not installed (optional)"
+  elif command -v dnf >/dev/null; then
+    dnf install -y stress-ng fio iperf3 netperf rt-tests sysstat gcc make iproute iptables numactl \
+      conntrack-tools perf bpftrace || echo "lab: some packages failed (netperf may need EPEL)"
+  else
+    die "unsupported package manager; install by hand: stress-ng fio iperf3 netperf rt-tests gcc make"
+  fi
+  make -C "$LAB_ROOT" && give_back "$LAB_ROOT/bin"
+}
+
+# ---------- experiments ----------
+
+cmd_exp() {
+  local sub=${1:-list}; shift || true
+  case $sub in
+    list)
+      local d
+      for d in "$EXP_DIR"/*/; do
+        [ -f "$d/run.sh" ] || continue
+        printf '  %-20s %s\n' "$(basename "$d")" "$(sed -n 's/^# question: //p' "$d/run.sh")"
+      done ;;
+    run)
+      [ $# -ge 1 ] || die "usage: lab exp run NAME [ARGS]"
+      local d=$EXP_DIR/$1; shift
+      [ -f "$d/run.sh" ] || die "no such experiment: $(basename "$d")"
+      build
+      bash "$d/run.sh" "$@" ;;
+    *) die "usage: lab exp list | lab exp run NAME" ;;
+  esac
+}
+
+usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+
+cmd=${1:-}; shift || true
+case $cmd in
+  list) cmd_list "$@" ;;
+  info) cmd_info "$@" ;;
+  run) cmd_run "$@" ;;
+  verify) cmd_verify "$@" ;;
+  stop) cmd_stop ;;
+  check) cmd_check ;;
+  setup) cmd_setup ;;
+  exp) cmd_exp "$@" ;;
+  *) usage ;;
+esac

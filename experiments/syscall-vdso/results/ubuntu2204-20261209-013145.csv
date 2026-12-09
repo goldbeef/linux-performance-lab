@@ -1,0 +1,18 @@
+# experiment: syscall-vdso
+# clocksource: arch_sys_counter
+# date: 2026-12-09T01:31:45+00:00
+# kernel: 6.8.0-149-generic aarch64
+# cpu: Apple  x 4
+# virtualization: none
+# memory: 3.7 GiB
+# thp: always [madvise] never
+# governor: n/a
+# repeat: 5
+op,ns_median,ns_min,ns_max
+empty loop,0.8,0.6,0.8
+clock_gettime vDSO,15.2,15.1,15.4
+gettimeofday vDSO,15.6,15.4,16.0
+clock_gettime syscall,165.4,163.6,168.2
+getppid syscall,135.4,131.7,138.7
+read 1B /dev/zero,170.7,169.3,172.1
+write 1B /dev/null,163.2,162.5,174.2

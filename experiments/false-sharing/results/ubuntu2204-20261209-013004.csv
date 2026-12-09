@@ -1,0 +1,19 @@
+# experiment: false-sharing
+# date: 2026-12-09T01:30:04+00:00
+# kernel: 6.8.0-149-generic aarch64
+# cpu: Apple  x 4
+# virtualization: none
+# memory: 3.7 GiB
+# thp: always [madvise] never
+# governor: n/a
+# repeat: 5
+threads,pad_bytes,mops_median,mops_min,mops_max,vs_pad128
+1,0,2267.2,1825.0,2291.5,1.03x
+1,64,1866.0,1717.8,2084.9,0.85x
+1,128,2198.3,2130.5,2224.1,1.00x
+2,0,1549.2,1519.1,1564.6,0.42x
+2,64,3869.3,3785.2,3939.2,1.04x
+2,128,3727.5,2617.3,3951.2,1.00x
+4,0,1417.2,1394.7,1440.5,0.25x
+4,64,4667.1,3101.0,4823.1,0.83x
+4,128,5596.8,5578.9,5755.3,1.00x
