@@ -1,66 +1,67 @@
-# Linux 性能实验室：设计文档
+# Linux Performance Lab: Design
 
 2026-12-09
 
-## 目标与定位
+## Goals
 
-linux-performance-lab 是一个可复现的 Linux 性能问题实验室：一条命令注入一个已知根因的性能问题，并能自检“问题确实发生了”。它对应 side-project-ideas 中的 PT2，在 perfdiag 的 `scenarios/inject.sh`（6 个场景）基础上扩展而来。
+linux-performance-lab is a lab of reproducible Linux performance problems. One command injects a performance problem with a known root cause and checks that the problem is really happening. It is PT2 in side-project-ideas, and grows out of perfdiag's `scenarios/inject.sh` (6 scenarios).
 
-实验室分两部分，服务三类用途：
+The lab has two parts, plus a rule for where the load comes from:
 
-| 部分 | 内容 | 用途 |
+| Part | Contents | Used for |
 | --- | --- | --- |
-| 故障场景（scenarios） | 约 30 个可注入的性能问题，每个有已知根因、预期现象和自检 | 手工排障练习；perfdiag（PT1）的评测基准；博客中“现象→工具→根因”的素材 |
-| 量化实验（experiments） | 6 个对照实验，每个回答一个问题并给出数字 | 系列博客；PT3 回归检测的基准负载 |
-| 负载来源 | 优先用现成工具（stress-ng、fio、iperf3、netperf、tc 等）；现成工具做不到的，才用 C 手写小 demo（约 10 个） | 少写代码、结果可信、读者能在自己机器上用同样的工具复现 |
+| Fault scenarios (`scenarios/`) | 31 injectable performance problems, each with a known root cause, expected symptoms and a self-check | Diagnosis practice; the evaluation set for perfdiag (PT1); "symptom → tool → root cause" material for blog posts |
+| Experiments (`experiments/`) | 6 controlled experiments, each answering one question with numbers | A blog series; baseline workloads for PT3 regression detection |
+| Where the load comes from | Stock tools first (stress-ng, fio, iperf3, netperf, tc, ...); small hand-written C demos (10) only where stock tools cannot produce the behaviour | Less code, trustworthy results, and readers can reproduce with the same tools |
 
-设计原则：
+Design principles:
 
-- **根因单一且已知**：每个场景只引入一个原因，并用文字写明，便于判分。
-- **可自检**：每个场景带 `verify()`，用内核计数器证明故障生效，避免“注入了但没现象”。
-- **用完即恢复**：所有 sysctl、tc、cgroup 改动都记录原值并在退出时还原，Ctrl-C 也一样。
-- **现成工具优先**：能用已有工具注入的就用已有工具，只有做不到时才手写 C demo，并在文档中写明“为什么现成工具不行”。
-- **bash 作为入口**：`lab` 命令和所有场景都是 bash，负责参数、依赖检查、系统设置的修改与还原；C demo 只负责产生负载。
-- **与 perfdiag 兼容**：场景文件沿用 perfdiag eval 的头部格式，`perfdiag eval -scenarios <lab>/scenarios` 可直接使用。
+- **One known root cause**: each scenario introduces exactly one cause, described in words, so a diagnosis can be graded.
+- **Self-checking**: each scenario has a `verify()` that proves with kernel counters that the fault is happening, so "injected but no symptom" cannot go unnoticed.
+- **Leave no trace**: every sysctl, tc and cgroup change is recorded and restored on exit, including on Ctrl-C. After each teardown the lab checks for leftovers.
+- **Stock tools first**: inject with existing tools wherever possible; write a C demo only when they cannot, and document why.
+- **bash as the entry point**: the `lab` command and all scenarios are bash. They handle arguments, dependency checks, and changing and restoring system settings. The C demos only generate load.
+- **Compatible with perfdiag**: scenario files use perfdiag eval's header format, so `perfdiag eval -scenarios <lab>/scenarios` works directly.
 
-## 总体架构
+## Architecture
 
-整个实验室是一个 bash 入口 `lab`，加一组场景脚本（调用现成工具），再加少量 C demo。目标机需要 bash、make、cc，以及各场景用到的工具（`lab setup` 一键安装），无需 Go 或 Python。
+The lab is one bash entry point, `lab`, plus a set of scenario scripts (which call stock tools) and a few C demos. The target machine needs bash, make, a C compiler and the tools the scenarios use (`lab setup` installs them). No Go or Python.
 
-### 目录结构
+### Layout
 
 ```
 linux-performance-lab/
-  lab                    # CLI 入口（bash）
-  Makefile               # 编译 workloads/*.c 与 experiments/*/*.c 到 bin/
-  lib/scenario.sh        # 场景公共函数：sysctl 保存/还原、cgroup v2、计数器差值、PSI
-  scenarios/<name>.sh    # 一个文件一个故障场景
-  workloads/*.c          # 手写 C demo（仅现成工具做不到的），编译为 bin/lab-<name>
-  experiments/<name>/    # README.md（问题/方法/结果）+ run.sh + bench.c
-  runs/<时间>-<name>/    # 每次运行的记录：meta.json、setup.log、verify 结果
+  lab                    # CLI entry point (bash)
+  Makefile               # builds workloads/*.c and experiments/*/*.c into bin/
+  lib/scenario.sh        # scenario helpers: sysctl save/restore, cgroup v2, counter deltas, PSI
+  lib/exp.sh             # experiment helpers: environment header, CSV, median/min/max
+  scenarios/<name>.sh    # one fault scenario per file
+  workloads/*.c          # C demos (only where stock tools fall short), built as bin/lab-<name>
+  experiments/<name>/    # README.md (question/method/results) + run.sh + benchmark source + results/
+  runs/<time>-<name>/    # record of each run: meta.json, setup.log, verify result
 ```
 
-### lab 命令
+### The lab command
 
-| 命令 | 作用 |
+| Command | What it does |
 | --- | --- |
-| `lab list [-c cpu] [-t app-bug]` | 列出场景：名称、分类、标签、一句话描述、依赖是否满足 |
-| `lab info <name>` | 显示症状、根因、建议观察命令、会改动的系统设置 |
-| `sudo lab run <name> [-d 300] [-y]` | 注入故障，持续 d 秒或到 Ctrl-C，然后清理 |
-| `sudo lab verify [name...] [-d 20]` | 自检：逐个短跑场景，用 `verify()` 确认故障生效，输出通过表 |
-| `sudo lab stop` | 结束正在运行的场景并执行清理 |
-| `sudo lab setup` | 用 apt / dnf 安装依赖工具并编译 C demo |
-| `lab check` | 检查环境：cgroup v2、PSI、netem 模块、THP、NUMA、cpufreq、依赖命令 |
-| `lab exp list` / `lab exp run <name>` | 运行量化实验，结果写入 `experiments/<name>/results/` |
+| `lab list [-c cpu] [-t app-bug]` | List scenarios: name, category, tags, one-line description, whether dependencies are met |
+| `lab info <name>` | Show symptom, root cause, suggested commands to observe it, system settings it changes |
+| `sudo lab run <name> [-d 300] [-y]` | Inject the fault for d seconds or until Ctrl-C, then clean up |
+| `sudo lab verify [name...]` | Self-test: run each scenario briefly, confirm with `verify()` that the fault happens and nothing is left behind, print a pass table |
+| `sudo lab stop` | Stop the running scenario and clean up |
+| `sudo lab setup` | Install the tools with apt / dnf and build the C demos |
+| `lab check` | Check the environment: cgroup v2, PSI, netem module, THP, NUMA, cpufreq, required commands |
+| `lab exp list` / `lab exp run <name>` | Run an experiment; results go to `experiments/<name>/results/` |
 
-### 场景文件格式
+### Scenario file format
 
-头部沿用 perfdiag eval 的 `# key: value`（description、symptom、root_cause、expect、tools、pid、requires、warmup），perfdiag 可原样读取。实验室自用的元数据写成 `#@ key: value`，perfdiag 的解析正则不匹配这种行，会直接忽略：
+The header uses perfdiag eval's `# key: value` lines (description, symptom, root_cause, expect, tools, pid, requires, warmup), which perfdiag reads as is. Lab-only metadata is written as `#@ key: value`; perfdiag's parsing regex does not match those lines and ignores them:
 
 ```bash
-# description: cgroup CPU 限流：cpu.max=20ms/100ms，进程想用 2 核
-# symptom: 服务（PID {pid}）响应变慢，但主机 CPU 并不忙
-# root_cause: 进程所在 cgroup 的 cpu.max 配额过低，nr_throttled 持续增长 ...
+# description: cgroup CPU throttling: cpu.max=20ms/100ms while the process wants 2 CPUs
+# symptom: the service (PID {pid}) is slow, but the host CPU is not busy
+# root_cause: the process's cgroup has a cpu.max quota that is too low; nr_throttled keeps growing ...
 # expect: throttl|cpu.max|quota
 # pid: stress-ng-cpu
 # requires: stress-ng
@@ -68,206 +69,210 @@ linux-performance-lab/
 #@ category: cpu
 #@ tags: cgroup
 #@ observe: cat /sys/fs/cgroup/lab-throttle/cpu.stat
-#@ observe: cyclictest 或 bin/lab-latprobe 的唤醒延迟 p99 跳到 ~80ms
-#@ changes: 创建 cgroup /sys/fs/cgroup/lab-throttle
-. "${LAB_ROOT:?export LAB_ROOT=<lab 目录>}/lib/scenario.sh"
-setup()    { ... }   # 启动故障并保持运行，结束时整个进程组被杀
-teardown() { ... }   # 还原系统改动，成功、失败、Ctrl-C 都会执行
-verify()   { ... }   # 可选：用计数器证明故障生效，打印证据，返回 0/1
-check()    { ... }   # 可选：前置条件（如需要块设备、多 NUMA 节点），不满足则跳过
+#@ observe: wakeup latency p99 of cyclictest or bin/lab-latprobe jumps to ~80ms
+#@ changes: creates cgroup /sys/fs/cgroup/lab-throttle
+. "${LAB_ROOT:?export LAB_ROOT=<path to linux-performance-lab>}/lib/scenario.sh"
+setup()    { ... }   # start the fault and keep running; the whole process group is killed at the end
+teardown() { ... }   # restore system changes; runs on success, failure and Ctrl-C
+verify()   { ... }   # optional: prove with counters that the fault is happening, print evidence, return 0/1
+check()    { ... }   # optional: preconditions (e.g. a block device, several NUMA nodes); skip if unmet
 ```
 
-### 一次 `lab run` 的流程
+### What `lab run` does
 
-1. 解析头部，检查 Linux、root、`requires` 命令和 `check()`；不满足则说明原因并退出。
-2. 列出 `#@ changes` 并要求确认（`-y` 跳过），按需执行 `make`。
-3. 创建 `runs/<时间>-<name>/`，写入 meta.json（症状、根因、开始时间、主机信息），作为评测的标准答案。
-4. 在独立进程组中启动 `setup()`，输出写到 setup.log。
-5. 等待 warmup 秒，解析 `pid`，运行 `verify()` 并记录结果，打印 `#@ observe` 提示。
-6. 等到时长结束、setup 提前退出或 Ctrl-C；杀掉进程组，执行 `teardown()`，记录结束时间。
+1. Parse the header; check Linux, root, the `requires` commands and `check()`. If anything is missing, say why and exit.
+2. List the `#@ changes` and ask for confirmation (`-y` skips it); run `make` if needed.
+3. Create `runs/<time>-<name>/` and write meta.json (symptom, root cause, start time, host). This is the answer key for evaluation.
+4. Start `setup()` in its own session and process group; its output goes to setup.log.
+5. Wait for the warmup, resolve `pid`, run `verify()`, record the result and print the `#@ observe` hints.
+6. Wait until the duration ends, setup exits early, or Ctrl-C; kill the process group, run `teardown()`, check for leftovers and record the end time. Any leftover marks the run as failed.
 
-正在运行的场景记录在 `/run/linux-perf-lab/current`，`lab stop` 和第二次 `lab run` 都会读它，防止两个场景叠加。
+The running scenario is recorded in `/run/linux-perf-lab/current`. `lab stop` and a second `lab run` both read it, so two scenarios never run on top of each other.
 
-## 故障场景清单
+## Fault scenarios
 
-首批 31 个场景，按症状所在的子系统分为 CPU 与调度、内存、磁盘与文件系统、网络四类，外加一个无故障基线（这也是 USE 方法的排查顺序：先看哪个资源异常）。根因在应用代码的场景（lock-contention、memory-leak、fd-leak、close-wait-leak）另加 `#@ tags: app-bug` 标签，`lab list -t app-bug` 可按根因筛选，不影响主分类。标 ★ 的是 inject.sh 已有的 6 个，迁移过来并补上 verify。注入方式一栏中，`lab-*` 是手写 C demo，其余都是现成工具。所有网络场景只作用于 lo，不影响机器对外连接。
+31 scenarios, grouped by the subsystem where the symptom shows: CPU and scheduling, memory, disk and file system, network, plus a fault-free baseline. This is also the order of investigation in the USE method: first find which resource is abnormal. Scenarios whose root cause is in application code (lock-contention, memory-leak, fd-leak, close-wait-leak) also carry `#@ tags: app-bug`, so `lab list -t app-bug` filters by root cause without changing the main grouping. ★ marks the 6 scenarios carried over from inject.sh, now with a verify. In the "Injected with" column, `lab-*` are the hand-written C demos; everything else is a stock tool. All network scenarios touch only lo and do not affect the machine's outside connections.
 
-每个场景配一个“受害者”，让现象有可量化的 p99，而不只是“机器很忙”：调度延迟用 cyclictest，网络延迟用 netperf TCP_RR / sockperf，IO 延迟用 fio 自带的 clat 分位数；只有需要“固定工作量耗时”（被抢占、降频、cache miss 拉长）时才用手写的 `lab-latprobe`。
+Each scenario comes with a "victim", so the symptom has a measurable p99 rather than just "the machine is busy": cyclictest for scheduling latency, netperf TCP_RR for network latency, fio's own clat percentiles for IO latency. The hand-written `lab-latprobe` is used only where "time to do a fixed amount of work" is needed (work stretched by preemption, frequency scaling or cache misses).
 
-### CPU 与调度（9）
+### CPU and scheduling (9)
 
-| 场景 | 注入方式 | 预期现象 / 应得出的根因 | verify 依据 |
+| Scenario | Injected with | Expected symptom / root cause to find | Verified by |
 | --- | --- | --- | --- |
-| cpu-saturation ★ | `stress-ng --cpu 2×nproc` + cyclictest | 运行队列 > CPU 数，runqlat 长尾，cyclictest 延迟上升 | /proc/stat procs_running > nproc |
-| cgroup-throttle ★ | cgroup v2 `cpu.max=20000 100000`，内放 `stress-ng --cpu 2` + cyclictest | 主机 CPU 空闲，但进程被限流，cyclictest max ≈ 80ms | cpu.stat nr_throttled 增长 |
-| cpu-pinned-contention | `stress-ng --cpu 8 --taskset 0`，cyclictest 也绑 CPU0 | 单核 100%，其余核空闲；整体利用率低但延迟高 | CPU0 busy > 90%，其余 < 30% |
-| syscall-storm ★ | `stress-ng --get nproc`（循环调用 get* 系统调用） | %sys 很高，syscount 显示单进程海量 get* 调用 | /proc/stat system 占比 > 50% |
-| context-switch-storm | `stress-ng --switch nproc`（管道乒乓），或 `perf bench sched pipe` | cs/s 达数十万，pidstat -w 自愿切换高 | /proc/stat ctxt 增速 > 10 万/s |
-| wakeup-storm | `stress-ng --hrtimers 2×nproc`（大量高精度定时器到期唤醒） | 中断和唤醒风暴，调度开销和 %sys 上升 | 中断速率 > 2 万/s（hrtimer 在硬中断里到期，HRTIMER 软中断计数不涨） |
-| fork-storm | `stress-ng --exec nproc`（fork+exec 风暴；exec 压力源拒绝以 root 运行，用 setpriv 降为 nobody） | %sys 高，execsnoop 刷屏，进程数抖动 | /proc/stat processes 增速 > 1000/s |
-| false-sharing | `lab-falseshare`：多线程写同一 cache line 的不同计数器（现成工具没有“同一程序、只差填充”的对照） | CPU 100% 但吞吐远低于预期，IPC 低，perf c2c 显示 HITM | 同时跑 --pad 对照，吞吐差 > 3 倍 |
-| lock-contention | `lab-lockconvoy -t 16`：持锁时睡眠（stress-ng --mutex 不会持锁睡眠，现象是 CPU 高而不是锁车队） | CPU 低但吞吐低、延迟高，线程阻塞在 futex | lockconvoy 自报锁等待 p99 > 10ms |
+| cpu-saturation ★ | `stress-ng --cpu 2×nproc` + cyclictest | Run queue longer than the CPU count, runqlat tail, cyclictest latency up | runnable tasks > nproc and CPU busy > 90% |
+| cgroup-throttle ★ | cgroup v2 `cpu.max=20000 100000` running `stress-ng --cpu 2` + cyclictest | Host CPU idle, but the process is throttled; cyclictest max ≈ 80ms | cpu.stat nr_throttled +10 in 3s while the host is > 50% idle |
+| cpu-pinned-contention | `stress-ng --cpu 8 --taskset 0`, cyclictest also pinned to CPU0 | One CPU at 100%, the rest idle; low overall utilisation but high latency | CPU0 busy > 90%, other CPUs > 60% idle |
+| syscall-storm ★ | `stress-ng --get nproc` (calls get* system calls in a loop) | Very high %sys; syscount shows huge numbers of get* calls from one process | system CPU > 40% |
+| context-switch-storm | `stress-ng --switch nproc` (pipe ping-pong) | Hundreds of thousands of context switches/s; high voluntary switches in pidstat -w | context switches > 100k/s |
+| wakeup-storm | `stress-ng --hrtimers 2×nproc` (many high-resolution timers expiring) | Interrupt and wakeup storm; scheduling overhead and %sys up | interrupts > 20k/s (hrtimers expire in hard-IRQ context, so the HRTIMER softirq count does not grow) |
+| fork-storm | `stress-ng --exec nproc` (fork+exec storm; the exec stressor refuses to run as root, so it runs as nobody via setpriv) | High %sys, execsnoop floods, process count fluctuates | new processes > 1000/s |
+| false-sharing | `lab-falseshare`: threads write different counters in the same cache line (no stock tool offers "same program, only the padding differs") | CPU at 100% but throughput far below expectation, low IPC, perf c2c shows HITM | padded run > 2× the packed run's throughput, CPU > 90% busy |
+| lock-contention | `lab-lockconvoy -t 16`: sleeps while holding a mutex (stress-ng --mutex does not sleep with the lock held, so it shows high CPU rather than a lock convoy) | Low CPU but low throughput and high latency; threads blocked in futex | more than half the threads waiting in futex, process > 50% idle |
 
-### 内存（7）
+### Memory (7)
 
-| 场景 | 注入方式 | 预期现象 / 应得出的根因 | verify 依据 |
+| Scenario | Injected with | Expected symptom / root cause to find | Verified by |
 | --- | --- | --- | --- |
-| memory-pressure ★ | `stress-ng --vm` 占住 MemAvailable 的 85%（按字节数传入），再加一个 fio 缓冲读 1G 文件 | kswapd 忙、page cache 不断被回收，读请求反复回盘 | 3 秒内 pgscan > 1 万 |
-| memcg-reclaim | cgroup `memory.high=150M`，内放 `stress-ng --vm 1 --vm-bytes 400M --vm-keep` | 主机内存充足，但进程频繁被回收和节流 | memory.events high 增长 |
-| memory-leak | `lab-memleak --rate 20M`：按速率 malloc 不 free（stress-ng 会释放内存，做不出缓慢增长） | RSS 线性增长，memleak 指向固定分配栈 | 进程 RSS 10 秒内增长 > 100M |
-| page-cache-thrash | cgroup `memory.max=128M`，内放 `fio --ioengine=mmap --rw=randread --size=512M` | major fault 高、读延迟高，cache 反复被逐出 | cgroup memory.stat pgmajfault 增长（MGLRU 下 workingset_refault_file 可能一直为 0） |
-| thp-compaction | `defrag=always`，fio 写约 55% 内存大小的文件并反复读，让 page cache 占满；`lab-thpalloc` 反复以 MADV_HUGEPAGE 申请内存（stress-ng 0.13 的 `--vm-madvise hugepage` 实测拿不到大页） | 缺页延迟 p99 升高约 5 倍，compact_stall 增长 | 3 秒内 compact_stall > 100 |
-| dentry-bloat | 每个 CPU 一个 bash 循环 `[ -e 不存在的文件 ]`（内建命令，不 fork；stress-ng --dentry 会自己清理，留不下负 dentry） | 无进程占内存但 used 上涨，slab dentry 暴涨 | dentry-state 中负 dentry > 100 万 |
-| membw-noisy-neighbor | `stress-ng --stream` 占满其余 CPU 的内存带宽，`lab-latprobe -m 64M`（内存型工作）绑在剩下的 CPU 上作受害者 | 受害者 work 时间变长（不是 wake 变长），LLC miss 高 | latprobe work p50 / 单独运行时 > 1.3 |
+| memory-pressure ★ | `stress-ng --vm` holding 85% of MemAvailable (passed in bytes), plus a fio buffered reader of a 1G file | kswapd busy, page cache reclaimed constantly, reads keep going back to disk | pgscan > 10k in 3s |
+| memcg-reclaim | cgroup `memory.high=150M` running `stress-ng --vm 1 --vm-bytes 400M --vm-keep` | The host has plenty of memory, but the process is reclaimed and throttled constantly | memory.events high +10 in 3s while the host has > 500 MB available |
+| memory-leak | `lab-memleak --rate 20M`: mallocs at a fixed rate and never frees (stress-ng frees its memory, so it cannot produce slow growth) | RSS grows linearly; memleak points to one allocation stack | RSS +50 MB in 5s |
+| page-cache-thrash | cgroup `memory.max=128M` running `fio --ioengine=mmap --rw=randread --size=512M` | Many major faults, high read latency, cache evicted over and over | cgroup memory.stat pgmajfault +1000 in 3s and memory.events max growing (under MGLRU workingset_refault_file can stay at 0) |
+| thp-compaction | `defrag=always`; fio writes a file of about 55% of RAM and keeps reading it so page cache fills memory; `lab-thpalloc` keeps allocating with MADV_HUGEPAGE (stress-ng 0.13's `--vm-madvise hugepage` gets no huge pages in practice) | Fault latency p99 up about 5×, compact_stall growing | compact_stall +20 in 3s |
+| dentry-bloat | one bash loop per CPU running `[ -e <missing file> ]` (a builtin: no fork; stress-ng --dentry cleans up after itself and leaves no negative dentries) | "used" memory grows with no process owning it; dentry slab explodes | more than 1M negative dentries in dentry-state |
+| membw-noisy-neighbor | `stress-ng --stream` saturating memory bandwidth on the other CPUs; `lab-latprobe -m 64M` (memory-bound work) pinned to the remaining CPU as the victim | The victim's work time grows (not its wakeup time); high LLC misses | latprobe work p50 > 1.3× running alone |
 
-### 磁盘与文件系统（5）
+### Disk and file system (5)
 
-| 场景 | 注入方式 | 预期现象 / 应得出的根因 | verify 依据 |
+| Scenario | Injected with | Expected symptom / root cause to find | Verified by |
 | --- | --- | --- | --- |
-| io-latency ★ | fio 4k 随机写 direct iodepth 64 × 4 | iostat await / aqu-sz 高，biolatency 长尾 | 磁盘 %util > 80（libaio 的等待不计入 PSI io） |
-| fsync-storm | `fio --rw=randwrite --bs=4k --fdatasync=1 --numjobs=16` | 写延迟高、日志提交频繁，吞吐低但 IOPS 高 | 整盘 flush 请求 > 100/s（/proc/diskstats） |
-| dirty-writeback-stall | `vm.dirty_bytes=8M`，dd 大量缓冲写；单 job fio fdatasync 作受害者 | 写进程阻塞在 balance_dirty_pages，受害者 fsync 毛刺 | 3 秒内 writeback:balance_dirty_pages 跟踪点 > 100 次（快盘上每次暂停很短，抽样栈很难抓到） |
-| cgroup-io-throttle | cgroup `io.max wbps=1M`，内放 dd 顺序写 | 进程写很慢，但磁盘本身空闲 | io.stat 写速率被钳在 ~1MB/s（需真实块设备，Docker overlay 下跳过） |
-| fd-leak | `ulimit -n 1024`，`lab-fdleak` 只开不关（stress-ng --open 会循环关闭，不是泄漏） | 应用报 EMFILE / Too many open files | /proc/<pid>/fd 数量达上限 |
+| io-latency ★ | fio 4k random direct writes, iodepth 64 × 4 | High iostat await / aqu-sz, biolatency tail | disk %util > 80 (libaio waits do not count toward PSI io) |
+| fsync-storm | `fio --rw=randwrite --bs=4k --fdatasync=1 --numjobs=16` | High write latency, frequent journal commits; low throughput but high IOPS | whole-disk flush requests > 100/s (/proc/diskstats) |
+| dirty-writeback-stall | `vm.dirty_bytes=8M` with dd doing heavy buffered writes; a single-job fio fdatasync as the victim | Writers blocked in balance_dirty_pages, fsync spikes in the victim | writeback:balance_dirty_pages tracepoint > 100 hits in 3s (on a fast disk each pause is short, so stack sampling rarely catches it) |
+| cgroup-io-throttle | cgroup `io.max wbps=1M` running sequential dd writes | The process writes very slowly, but the disk is idle | cgroup writes between 300 KB/s and 2 MB/s while the disk is > 50% idle (needs a real block device; skipped on Docker overlay) |
+| fd-leak | `ulimit -n 1024`, `lab-fdleak` opens and never closes (stress-ng --open closes in a loop, which is not a leak) | The application reports EMFILE / Too many open files | more than 1000 entries in /proc/<pid>/fd |
 
-### 网络（9，全部在 lo）
+### Network (9, all on lo)
 
-| 场景 | 注入方式 | 预期现象 / 应得出的根因 | verify 依据 |
+| Scenario | Injected with | Expected symptom / root cause to find | Verified by |
 | --- | --- | --- | --- |
-| net-loss ★ | netem loss 5% delay 20ms + `netperf -t TCP_RR` 流量 | 重传增多，延迟双峰（200ms RTO） | /proc/net/snmp RetransSegs 增长 |
-| net-delay-jitter | netem delay 50ms 30ms | 平均和尾延迟都升高，无丢包 | ping 平均 RTT > 50ms |
-| listen-overflow | `lab-sockdemo server --backlog 4 --accept-delay-ms 100` + 并发短连接客户端（现成 server 不能调 backlog 和 accept 速度） | 建连 1s/3s 超时，ListenOverflows 增长 | netstat TcpExt ListenOverflows 增长 |
-| close-wait-leak | `lab-sockdemo server --no-close`：收到 FIN 后不 close | CLOSE_WAIT 连接堆积，最终 fd 耗尽 | ss 中 CLOSE-WAIT > 500 |
-| ephemeral-port-exhaustion | `ip_local_port_range` 收窄到 200 个端口、`tcp_tw_reuse=0`（默认 2 会在 lo 上复用 TIME_WAIT 端口），`lab-sockdemo client` 短连接 | connect 报 EADDRNOTAVAIL，TIME_WAIT 堆积 | TIME-WAIT 数 > 150 |
-| conntrack-full | `nf_conntrack_max=256` + iptables 只跟踪 lo（其他流量 NOTRACK，表满时不影响 SSH），`lab-sockdemo client` 短连接 | 新连接 SYN 被丢，dmesg “table full” | conntrack 计数达上限 / drop 增长 |
-| tcp-small-buffers | `tcp_rmem` max 设为 16K + netem delay 20ms，`iperf3` 测吞吐 | 吞吐被 BDP 卡住（≈ 16K/40ms），CPU 和网卡都闲 | lo 流量在 20 KB/s 到 2 MB/s 之间 |
-| udp-rcvbuf-overflow | `iperf3 -u -b 2G -w 4K`：接收缓冲 4K，发送端猛发 | 静默丢包，应用不报错 | /proc/net/snmp Udp RcvbufErrors 增长 |
-| softirq-hotspot | lo `rps_cpus=1` + 多路 `iperf3 -u` 小包高 pps | NET_RX softirq 集中在 CPU0，其他核不忙 | /proc/softirqs CPU0 NET_RX 占比 > 80% |
+| net-loss ★ | netem loss 5% delay 20ms + `netperf -t TCP_RR` traffic | More retransmissions, bimodal latency (200ms RTO) | RetransSegs in /proc/net/snmp +10 in 3s |
+| net-delay-jitter | netem delay 50ms 30ms | Both mean and tail latency up, no loss | ping average RTT > 50ms |
+| listen-overflow | `lab-sockdemo server --backlog 4 --accept-delay-ms 100` + concurrent short-connection clients (stock servers cannot tune the backlog or accept rate) | Connection setup times out at 1s/3s, ListenOverflows grows | TcpExt ListenOverflows growing |
+| close-wait-leak | `lab-sockdemo server --no-close`: never closes after receiving FIN | CLOSE_WAIT connections pile up, eventually exhausting fds | more than 500 CLOSE-WAIT in ss |
+| ephemeral-port-exhaustion | `ip_local_port_range` narrowed to 200 ports, `tcp_tw_reuse=0` (the default, 2, reuses TIME_WAIT ports on lo), short connections from `lab-sockdemo client` | connect fails with EADDRNOTAVAIL, TIME_WAIT piles up | more than 150 TIME-WAIT sockets |
+| conntrack-full | `nf_conntrack_max=256` + iptables tracking lo only (other traffic is NOTRACK, so a full table cannot cut off SSH), short connections from `lab-sockdemo client` | SYNs of new connections dropped, "table full" in dmesg | conntrack drops growing |
+| tcp-small-buffers | `tcp_rmem` max of 16K + netem delay 20ms, throughput measured with `iperf3` | Throughput capped by the BDP (≈ 16K/40ms), CPU and NIC both idle | lo traffic between 20 KB/s and 2 MB/s |
+| udp-rcvbuf-overflow | `iperf3 -u -b 1G -w 4K`: 4K receive buffer, the sender floods | Silent packet loss, no application errors | Udp RcvbufErrors in /proc/net/snmp +100 in 3s |
+| softirq-hotspot | lo `rps_cpus=1` + several small-packet, high-pps `iperf3 -u` streams | NET_RX softirqs concentrated on CPU0, other CPUs not busy | NET_RX > 5000/s and more than 60% of it on CPU0 (an even spread would be 100/nproc %) |
 
-### 基线（1）
+### Baseline (1)
 
-| 场景 | 注入方式 | 预期现象 / 应得出的根因 | verify 依据 |
+| Scenario | Injected with | Expected symptom / root cause to find | Verified by |
 | --- | --- | --- | --- |
-| healthy | 不注入，仅空跑 | 应判定无显著问题，用于检查误报 | 无 |
+| healthy | nothing; idles | A diagnosis should find no significant problem; checks for false positives | CPU > 80% idle |
 
-所有场景的 `verify()` 都基于“采样窗口内的增量”，不看开机以来的累计值，以免上一个场景的残留造成误判（perfdiag 首轮评测失败的主因）。
+Every `verify()` uses deltas within a sampling window, never totals since boot, so leftovers from an earlier scenario cannot cause a false result (the main reason perfdiag's first evaluation round failed). As a check, every `verify()` except healthy's was also run on an idle host with no fault injected, and every one correctly failed.
 
-## 量化实验清单
+## Experiments
 
-6 个实验对应 PT2 构想中列出的主题，每个实验回答一个问题，用对照组给出数字，可直接写成一篇博客。
+The 6 experiments cover the topics listed in the PT2 idea. Each answers one question with numbers from a controlled comparison, and can become one blog post.
 
-| 实验 | 要回答的问题 | 方法（对照组） | 主要指标 | 环境要求 |
+| Experiment | Question | Method (control) | Main metrics | Needs |
 | --- | --- | --- | --- | --- |
-| false-sharing | 两个线程写相邻变量会慢多少？ | lab-falseshare：计数器挤在同一 cache line vs 每个 64B 对齐（另测 128B，覆盖相邻行预取）；线程数 1–N；perf c2c 佐证 | ops/s、加速比、perf c2c HITM | 任意多核 |
-| syscall-vdso | 一次系统调用的真实开销是多少，vDSO 省了多少？ | exp-syscall（perf bench syscall basic 作参考）：空循环、`clock_gettime` vDSO、同函数走 `syscall()`、`getppid`、1 字节 `read(/dev/zero)`；可选切换 clocksource（tsc / hpet） | ns/op | 任意；clocksource 对比仅 x86 |
-| thp | THP 对随机访问和缺页各有什么影响？ | exp-ptrchase：同一 buffer 用 `MADV_HUGEPAGE` vs `MADV_NOHUGEPAGE`；指针追逐随机访问 + 首次触碰耗时 | ns/访问、首次触碰 GB/s、dTLB miss、AnonHugePages | THP 为 madvise 或 always |
-| numa | 跨 NUMA 访问比本地慢多少？ | exp-ptrchase + `stress-ng --stream`，用 `numactl --cpunodebind=0` + `--membind=0/1` 的指针追逐（延迟）与顺序拷贝（带宽） | ns/访问、GB/s、远/近比 | ≥ 2 个 NUMA 节点，否则跳过 |
-| pagecache-reclaim | page cache 被填满后，新分配内存的延迟会恶化多少？ | memcg `memory.max=512M` 内用 exp-alloclat 反复分配并触碰 64M；对照组无文件读，实验组后台用 fio 顺序读大文件填满 cache | 每次分配耗时 p50 / p99 / max、pgscan_direct | cgroup v2 |
-| cpufreq-tail | CPU 频率策略对尾延迟有多大影响？ | lab-latprobe 在 governor（cpupower 切换）=performance vs powersave/schedutil 下运行；可选关闭 C-state 深度 | work_us 与 total_us 的 p50 / p99 | 可写的 cpufreq，虚拟机通常没有，否则跳过 |
+| false-sharing | How much slower is it when two threads write neighbouring variables? | lab-falseshare: counters packed into one cache line vs. 64B apart (and 128B, to cover adjacent-line prefetch); 1–N threads; perf c2c as supporting evidence | ops/s, speedup, perf c2c HITM | any multi-core machine |
+| syscall-vdso | What does a system call really cost, and how much does the vDSO save? | exp-syscall (perf bench syscall basic as a reference): empty loop, `clock_gettime` via the vDSO, the same function through `syscall()`, `getppid`, 1-byte `read(/dev/zero)`; optionally switch the clocksource (tsc / hpet) | ns/op | anything; clocksource comparison x86 only |
+| thp | What do transparent huge pages change for random access and for page faults? | exp-ptrchase: the same buffer with `MADV_HUGEPAGE` vs. `MADV_NOHUGEPAGE`; random pointer chase + first-touch time | ns per access, first-touch time, AnonHugePages | THP set to madvise or always |
+| numa | How much slower is remote NUMA memory than local? | exp-ptrchase with `numactl --cpunodebind=0` + `--membind=0/1`: pointer chase (latency) and sequential reads (bandwidth) | ns per access, GB/s, remote/local ratio | ≥ 2 NUMA nodes, otherwise skipped |
+| pagecache-reclaim | Once page cache fills memory, how much worse does allocation latency get? | Inside a memcg with `memory.max=512M`, exp-alloclat repeatedly allocates and touches 64M; the control has no file reads, the test has a background reader streaming a large file through the cache | per-allocation p50 / p99 / max, pgscan_direct | cgroup v2 |
+| cpufreq-tail | How much does the CPU frequency governor change tail latency? | lab-latprobe under governor=performance vs. powersave/schedutil (switched via sysfs); optionally limit C-state depth | p50 / p99 of work_us and total_us | writable cpufreq (VMs usually have none), otherwise skipped |
 
-实验结果的格式约定：
+Conventions for experiment results:
 
-- 每次运行写一个 CSV 到 `experiments/<name>/results/<主机名>-<日期>.csv`，并在终端打印 Markdown 表格。
-- 同一组参数重复 5 次，报告中位数和最小值、最大值，避免单次噪声。
-- CSV 头部记录环境：内核版本、CPU 型号、核数、是否虚拟化、THP / governor 设置。
-- README 中的结论必须注明测量环境；在 Docker Desktop（linuxkit 内核、Apple 芯片）上测到的数字单独标注，不与物理机混写。
+- Each run writes one CSV to `experiments/<name>/results/<hostname>-<date>.csv` and prints a Markdown table in the terminal.
+- Each data point is repeated 5 times; reports give the median, min and max, to avoid single-run noise.
+- The CSV header records the environment: kernel version, CPU model, core count, virtualisation, THP / governor settings.
+- Conclusions in a README must state the environment they were measured in. Numbers from VMs or Docker Desktop (linuxkit kernel, Apple silicon) are labelled as such and not mixed with bare-metal numbers.
 
-## 工具选型
+## Tool choices
 
-原则：能用现成工具就用现成工具，没有的才用 C 手写小 demo，bash 作为统一入口。现成工具的好处是结果可信、读者能照着复现、不用维护；手写 demo 只用在现成工具“做不出这个现象”或“做不出对照组”的地方。
+Rule: use a stock tool whenever there is one; write a small C demo only where there is none; bash is the single entry point. Stock tools give trustworthy results, readers can reproduce them, and there is nothing to maintain. Hand-written demos are used only where stock tools "cannot produce this behaviour" or "cannot produce the control group".
 
-### 现成工具
+### Stock tools
 
-| 工具 | 用途 | 用于场景 / 实验 |
+| Tool | Used for | Used by |
 | --- | --- | --- |
-| stress-ng | CPU、调度、内存类负载：`--cpu` `--get` `--switch` `--hrtimers` `--exec` `--vm` `--stream`。注意：`--vm-bytes N%` 是按空闲内存而不是可用内存算的 | 大部分 CPU 与内存场景、membw-noisy-neighbor |
-| fio | 磁盘负载与 IO 延迟分位数：direct 随机写、fdatasync、mmap 随机读 | io-latency、fsync-storm、dirty-writeback-stall、page-cache-thrash |
-| dd | 最简单的顺序缓冲写 / 直接写 |
-| bash 内建 `[ -e ]` | 每次一个 stat()、不 fork，用来制造海量负 dentry | dirty-writeback-stall、cgroup-io-throttle |
-| tc netem | 丢包、延迟、抖动 | net-loss、net-delay-jitter、tcp-small-buffers |
-| iptables + conntrack | 连接跟踪表打满 | conntrack-full |
-| netperf | TCP_RR 请求响应延迟（受害者） | net-loss、net-delay-jitter |
-| iperf3 | TCP 吞吐、UDP 高 pps | tcp-small-buffers、udp-rcvbuf-overflow、softirq-hotspot |
-| cyclictest（rt-tests） | 调度唤醒延迟受害者，输出 avg / max 与直方图 | CPU 类场景 |
-| perf bench | `sched pipe`、`syscall basic`、`mem memcpy` 作为对照参考 | context-switch-storm、syscall-vdso |
-| numactl / cpupower | 绑 NUMA 节点、切换 governor | numa、cpufreq-tail |
-| cgroup v2（直接写 /sys/fs/cgroup） | cpu.max、memory.high / max、io.max | cgroup-throttle、memcg-reclaim、page-cache-thrash、cgroup-io-throttle |
+| stress-ng | CPU, scheduling and memory load: `--cpu` `--get` `--switch` `--hrtimers` `--exec` `--vm` `--stream`. Note: `--vm-bytes N%` is a percentage of *free* memory, not of available memory | most CPU and memory scenarios, membw-noisy-neighbor |
+| fio | Disk load and IO latency percentiles: direct random writes, fdatasync, mmap random reads | io-latency, fsync-storm, page-cache-thrash, memory-pressure, thp-compaction |
+| dd | The simplest sequential buffered / direct writes | dirty-writeback-stall, cgroup-io-throttle |
+| bash builtin `[ -e ]` | One stat() per call without forking, to create huge numbers of negative dentries | dentry-bloat |
+| tc netem | Loss, delay, jitter | net-loss, net-delay-jitter, tcp-small-buffers |
+| iptables + conntrack | Filling the connection tracking table | conntrack-full |
+| netperf | TCP_RR request/response latency (victim) | net-loss, net-delay-jitter |
+| iperf3 | TCP throughput, high-pps UDP | tcp-small-buffers, udp-rcvbuf-overflow, softirq-hotspot |
+| cyclictest (rt-tests) | Scheduling wakeup latency victim; reports avg / max and a histogram | CPU scenarios |
+| perf | `bench sched pipe` and `bench syscall basic` as references; tracepoint counts in verify | context-switch-storm, syscall-vdso, dirty-writeback-stall |
+| numactl | Binding to NUMA nodes | numa |
+| cgroup v2 (writing /sys/fs/cgroup directly) | cpu.max, memory.high / max, io.max | cgroup-throttle, memcg-reclaim, page-cache-thrash, cgroup-io-throttle, pagecache-reclaim |
 
-观察与诊断工具（sysstat、perf、bpftrace、bcc）不属于注入，只在 `#@ observe` 中给出建议命令。
+Observation and diagnosis tools (sysstat, perf, bpftrace, bcc) are not used for injection; they appear only as suggested commands in `#@ observe`.
 
-### 手写 C demo（只在现成工具做不到时）
+### Hand-written C demos (only where stock tools fall short)
 
-所有 demo 共用 `workloads/common.h`（计时、采样分位数、大小解析、CPU 工作量校准），单文件、`cc -O2 -pthread` 编译为 `bin/lab-<name>`，进程名以 `lab-` 开头，方便 `pgrep -f`。
+All demos share `workloads/common.h` (timing, sampled percentiles, size parsing, CPU work calibration). Each is a single file built with `cc -O2 -pthread`. Workloads become `bin/lab-<name>`, so their process names start with `lab-` for `pgrep -f`; experiment benchmarks become `bin/exp-<name>`.
 
-| demo | 职责 | 为什么现成工具不行 | 用于 |
+| Demo | What it does | Why stock tools fall short | Used by |
 | --- | --- | --- | --- |
-| lab-latprobe | 定时唤醒后做固定量 CPU 工作，每秒输出 wake / work / total 的 p50、p99、max | cyclictest 只测唤醒延迟，测不到“同样工作量耗时变长”（抢占、降频、cache miss） | membw-noisy-neighbor、cpufreq-tail |
-| lab-falseshare | 多线程各写一个计数器，`--pad` 切换是否独占 cache line | 需要“同一程序、只差内存布局”的对照组 | false-sharing 场景与实验 |
-| lab-lockconvoy | 多线程争一把 mutex，持锁时睡眠，统计等锁时间 | stress-ng --mutex 不会持锁睡眠，现象是 CPU 高而不是锁车队 | lock-contention |
-| lab-memleak | 按速率 malloc 并触碰、从不 free | stress-ng 的内存负载会释放，做不出 RSS 缓慢线性增长 | memory-leak |
-| lab-fdleak | 按速率打开文件不关闭，到上限后持续报告 EMFILE | stress-ng --open 到上限后会全部关闭再循环，不是泄漏 | fd-leak |
-| lab-sockdemo | TCP server（可调 backlog、accept 延迟、不 close）+ client（crr 短连接，按 errno 统计错误） | 现成 server 不能调 backlog 和 accept 速度；netperf 遇到 connect 错误会直接退出 | listen-overflow、close-wait-leak、ephemeral-port-exhaustion |
-| lab-thpalloc | 反复以 MADV_HUGEPAGE 映射并触碰内存，统计每次 2 MiB 缺页的耗时 | stress-ng 0.13 的 `--vm-madvise hugepage` 实测拿不到大页 | thp-compaction |
-| exp-syscall | vDSO 与真正陷入内核的 `clock_gettime` 等调用的 ns/op 对比 | perf bench syscall 只测 getppid，不能对比 vDSO | syscall-vdso |
-| exp-ptrchase | 随机指针追逐，可 madvise hugepage，配合 numactl 绑节点 | lmbench lat_mem_rd 打包不普遍、不支持 madvise；Intel MLC 只支持 x86 | thp、numa |
-| exp-alloclat | 反复分配并触碰 64M，记录每次耗时分位数 | 没有现成工具测“单次分配 + 缺页”延迟 | pagecache-reclaim |
+| lab-latprobe | Wakes on a timer, does a fixed amount of CPU or memory work, prints wake / work / total p50, p99 and max every second | cyclictest measures only wakeup latency, not "the same work takes longer" (preemption, frequency scaling, cache misses) | membw-noisy-neighbor, cpufreq-tail |
+| lab-falseshare | One counter per thread; `--pad` sets whether each counter gets its own cache line | Needs a control that is "the same program, only the memory layout differs" | false-sharing scenario and experiment |
+| lab-lockconvoy | Threads contend for one mutex and sleep while holding it; reports lock wait time | stress-ng --mutex does not sleep with the lock held, so it shows high CPU rather than a lock convoy | lock-contention |
+| lab-memleak | mallocs and touches memory at a fixed rate, never frees | stress-ng's memory stressors free memory, so they cannot produce slow linear RSS growth | memory-leak |
+| lab-fdleak | Opens files at a fixed rate without closing them, then keeps reporting EMFILE | stress-ng --open closes everything at the limit and starts over, which is not a leak | fd-leak |
+| lab-sockdemo | TCP server (tunable backlog and accept delay, optionally never closes) + client (short connections, errors counted by errno) | Stock servers cannot tune the backlog or accept rate; netperf exits on a connect error | listen-overflow, close-wait-leak, ephemeral-port-exhaustion, conntrack-full |
+| lab-thpalloc | Repeatedly maps and touches memory with MADV_HUGEPAGE, timing each 2 MiB fault | stress-ng 0.13's `--vm-madvise hugepage` gets no huge pages in practice | thp-compaction |
+| exp-syscall | ns/op of `clock_gettime` through the vDSO vs. really entering the kernel, and similar calls | perf bench syscall measures only getppid and cannot compare with the vDSO | syscall-vdso |
+| exp-ptrchase | Random pointer chase and sequential reads, optional madvise hugepage, used with numactl node binding | lmbench lat_mem_rd is not widely packaged and has no madvise option; Intel MLC is x86-only | thp, numa |
+| exp-alloclat | Repeatedly allocates and touches 64M, records percentiles of the time per round | No stock tool measures "one allocation plus its page faults" | pagecache-reclaim |
 
-用 C 而非 C++：demo 都很小，C 编译依赖最少；需要时可以改用 C++。
+C rather than C++: the demos are small, and C has the fewest build dependencies. They can move to C++ if that ever helps.
 
-## 安全与环境
+## Safety and environment
 
-场景只应在一次性的 Linux 虚拟机或特权容器中运行：它们会改 sysctl、tc、cgroup，并制造真实负载，`lab run` 在非 Linux 或非 root 时直接拒绝。
+Scenarios should run only in a disposable Linux VM or privileged container: they change sysctls, tc and cgroups and generate real load. `lab run` refuses to run on non-Linux or without root.
 
-### 状态保存与恢复
+### Saving and restoring state
 
-- `set_sysctl` / `set_file` 第一次修改某个值时，把原值存到 `/var/tmp/linux-perf-lab/orig.<key>`；`teardown()` 从这里还原并删除记录。状态放在磁盘上，因为 setup 与 teardown 在不同进程中执行（perfdiag 也是如此）。
-- cgroup 统一建在 `/sys/fs/cgroup/lab-<场景>`，teardown 先写 `cgroup.kill`（老内核逐个 kill），再 rmdir。
-- tc 只加在 lo 的 root qdisc 上，teardown 删除；运行前若 lo 已有非默认 qdisc 则拒绝，避免覆盖别人的配置。
-- `lab run` 自己用 trap 处理 EXIT / INT / TERM，确保任何退出路径都执行 teardown；`lab stop` 可在另一个终端兜底。
-- 资源上限：memhog 默认不超过 MemTotal 的 90%，dentry 默认不超过 500 万个名字，磁盘场景的文件默认 1G，均可用参数调整。
+- The first time `set_sysctl` / `set_file` changes a value, the original is saved to `/var/tmp/linux-perf-lab/orig<path>`; `teardown()` restores it from there and deletes the record. The state lives on disk because setup and teardown run in different processes (perfdiag does the same).
+- cgroups are always created as `/sys/fs/cgroup/lab-<scenario>`; teardown writes `cgroup.kill` (on old kernels, kills each process) and then rmdirs it.
+- tc only touches lo's root qdisc, and teardown deletes it. If lo already has a non-default qdisc, the scenario refuses to run rather than overwrite someone else's setup.
+- iptables rules carry a `lab-` comment, are inserted and deleted explicitly, and their delete loops are bounded.
+- `lab run` traps EXIT / INT / TERM so teardown runs on every exit path; `lab stop` from another terminal is the fallback.
+- After teardown, `lab` checks for leftovers: saved originals not restored, `lab-*` cgroups, netem on lo, iptables rules tagged `lab-`, stray demo processes, scratch files. Any leftover fails the run.
+- Resource limits: memory-pressure holds at most 85% of MemAvailable; memory-leak stops at 50% of MemTotal; dentry-bloat creates 1M names per CPU; disk scenarios write at most about 55% of RAM in scratch files.
 
-### 运行环境
+### Environments
 
-| 环境 | 可用场景 | 限制 |
+| Environment | Scenarios available | Limits |
 | --- | --- | --- |
-| VirtualBox / KVM / 云主机虚拟机（推荐） | 全部 | cpufreq-tail 与 numa 通常因无 cpufreq、单节点而跳过 |
-| 物理机 | 全部 | 只在可随时重建的测试机上用 |
-| Docker Desktop（Mac） | CPU、内存、网络大部分 | 需 `--privileged --pid=host --cgroupns=host`；overlay 文件系统下 cgroup-io-throttle 跳过，io-latency 测的是虚拟磁盘；无 bcc（缺内核头），bpftrace 可用 |
+| VirtualBox / KVM / cloud VM (recommended) | all | cpufreq-tail and numa are usually skipped (no cpufreq, single node) |
+| Bare metal | all | only on a test machine that can be rebuilt at any time |
+| Docker Desktop (Mac) | most CPU, memory and network scenarios | needs `--privileged --pid=host --cgroupns=host`; cgroup-io-throttle is skipped on overlay, and io-latency measures a virtual disk; no bcc (no kernel headers), bpftrace works. Not yet tested |
 
-`lab check` 在运行前列出：内核版本、cgroup v2 是否挂载、PSI 是否开启、`sch_netem` 与 `nf_conntrack` 模块能否加载、THP 模式、NUMA 节点数、cpufreq 是否可写，以及哪些场景因此会被跳过。
+Before running, `lab check` lists: kernel version, whether cgroup v2 is mounted, whether PSI is enabled, whether the `sch_netem` and `nf_conntrack` modules load, THP mode, NUMA node count, whether cpufreq is writable, and which scenarios will be skipped as a result.
 
-### 与 perfdiag 一起使用
+### Using it with perfdiag
 
 ```bash
 export LAB_ROOT=$HOME/linux-performance-lab
 sudo -E perfdiag eval -scenarios $LAB_ROOT/scenarios -yes -o eval-lab
 ```
 
-perfdiag 以 `bash -c 'source <临时文件>; setup'` 执行场景，脚本无法定位自身目录，所以公共库靠 `LAB_ROOT` 环境变量找到，必须用 `sudo -E` 传入。
+perfdiag runs a scenario as `bash -c 'source <temp file>; setup'`, so the script cannot find its own directory. The shared library is therefore found through the `LAB_ROOT` environment variable, which must be passed with `sudo -E`.
 
-## 里程碑与待决问题
+## Milestones and open questions
 
-工作分四个阶段推进。截至 2026-12-09：第 1、2 阶段完成，第 3 阶段进行中。
+The work proceeds in four stages. As of 2026-12-09, stages 1 and 2 are done and stage 3 is nearly done.
 
-- **第 1、2 阶段**：`lab` 命令、`lib/scenario.sh`、10 个 C demo、31 个场景全部写完，并在测试虚拟机（Ubuntu 22.04、6.8 内核、arm64、4 核、3.8 GB）上用 `lab verify` 逐个验证。`lab` 在每次 teardown 后检查残留，有残留就判为失败。
-- **第 3 阶段**：6 个实验写完；false-sharing、syscall-vdso、thp、pagecache-reclaim 已在虚拟机上测出数据，结果写进各自的 README，CSV 在 results/。numa 和 cpufreq-tail 在虚拟机上跳过（单 NUMA 节点、没有可写的 cpufreq），需要物理机。
-- **门槛调整**：第 1 阶段原定“Docker 中 verify 全过”，实际改在虚拟机上验证，Docker 尚未测试。
+- **Stages 1 and 2**: the `lab` command, `lib/scenario.sh`, 10 C demos and all 31 scenarios are written. On the test VM (Ubuntu 22.04, kernel 6.8, arm64, 4 vCPU, 3.8 GB), a full `lab verify` passes 31 of 31 with no leftovers.
+- **Stage 3**: all 6 experiments are written. false-sharing, syscall-vdso, thp and pagecache-reclaim have data from the VM, written up in their READMEs with the CSVs in `results/`. numa and cpufreq-tail are skipped on the VM (single NUMA node, no writable cpufreq) and need bare metal.
+- **Gate change**: stage 1's gate was "verify passes in Docker"; verification moved to the VM instead, and Docker has not been tested yet.
 
 ```
-[1 骨架与迁移]  ──▶  [2 场景扩展]  ──▶  [3 量化实验]  ──▶  [4 评测与内容]
- lab CLI 与公共库     补齐其余 24 个场景   6 个实验与 run.sh    perfdiag eval 全量
- lab setup 装依赖     其余 C demo          VM 与 Docker 各测一组 对比各场景通过率
- 迁移 inject.sh 场景  lab check 环境检查   结果写入 README      系列博客
-       ◇                    ◇                    ◇                    ◇
- Docker 中 verify 全过  VM 上 verify ≥ 90%  每个实验有结论和数字   首篇博客发布
+[1 Skeleton & migration] ──▶ [2 More scenarios] ──▶ [3 Experiments]      ──▶ [4 Evaluation & content]
+ lab CLI and libraries        remaining 24 scenarios  6 experiments, run.sh   full perfdiag eval
+ lab setup installs tools     remaining C demos       one data set each on     pass rate per scenario
+ migrate inject.sh scenarios  lab check                VM and Docker           blog series
+                                                      results in READMEs
+       ◇                          ◇                        ◇                       ◇
+ verify passes in Docker      verify ≥ 90% on a VM    every experiment has     first blog post
+                                                      numbers and a conclusion  published
 ```
 
-每个阶段以 `lab verify` 或实验数据作为门槛（◇），未过门槛不进入下一阶段。
+Each stage has a gate (◇) based on `lab verify` or experiment data; the next stage starts only after the gate is passed.
 
-### 待决问题
+### Open questions
 
-- [ ] 仓库与博客的语言：目前 README 和场景文本用英文（与 perfdiag 一致，场景头部也要给 perfdiag 的判分模型读），DESIGN.md 用中文。博客用什么语言？
-- [ ] 与 perfdiag 的关系：perfdiag 内置的 17 个场景是否改为引用本实验室，避免两处维护？
-- [ ] thp-compaction 难以稳定复现，是保留为“尽力而为”场景，还是只放在 thp 实验中？
-- [ ] 是否需要 `lab run --record`：运行期间自动采集 mpstat / vmstat / iostat / sar 时间序列，作为博客图表素材？
-- [ ] 目标测试环境：是否有可用的多 NUMA 节点或可调 cpufreq 的机器？没有则 numa 与 cpufreq-tail 两个实验只能写方法、暂缺数据。
+- [x] Language: everything in the repository (README, DESIGN, scenario texts, code) is in English. Decided 2026-12-09.
+- [ ] Relationship with perfdiag: should perfdiag's 17 built-in scenarios refer to this lab instead, so they are maintained in one place?
+- [ ] thp-compaction: compact_stall varied from about 190 to 3,600 per 3s between runs on the VM. Keep it as a scenario, or move it into the thp experiment only?
+- [ ] Should there be a `lab run --record` that collects mpstat / vmstat / iostat / sar time series during the run, as material for blog charts?
+- [ ] Test environments: is there a machine with several NUMA nodes or tunable cpufreq? Without one, the numa and cpufreq-tail experiments have a method but no data.

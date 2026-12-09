@@ -7,7 +7,7 @@ The lab has two halves:
 - **Fault scenarios** (`scenarios/`, 31): a symptom, a known root cause, a self-check. Use them to practise diagnosis, as an eval set for diagnosis tools (they are drop-in compatible with `perfdiag eval`), or as material for "symptom → tool → root cause" write-ups.
 - **Experiments** (`experiments/`, 6): one question each ("how much does false sharing cost?"), answered with numbers.
 
-Design notes (in Chinese): [DESIGN.md](DESIGN.md).
+Design notes: [DESIGN.md](DESIGN.md).
 
 ## Contents
 
