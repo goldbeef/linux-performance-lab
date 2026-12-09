@@ -1,6 +1,7 @@
-# description: Syscall storm: stress-ng null workers call write() on /dev/null in a tight loop
+# description: Syscall storm: stress-ng null workers make cheap syscalls on /dev/null in a tight loop
 # symptom: The machine feels sluggish and %sys is unusually high, but no process seems to do real work
-# root_cause: stress-ng --null runs one worker per CPU that calls write() on /dev/null in a tight loop. Each call does no real work (the kernel discards the data and returns), so most CPU time is spent in kernel mode on syscall entry/exit (high %sys, millions of syscalls per second from one process). The report should name the syscall rate / %sys and stress-ng as the source.
+# root_cause: stress-ng --null runs one worker per CPU that loops over cheap syscalls on /dev/null: write, lseek, fcntl, ioctl, mmap/msync/munmap, and fallocate and fdatasync, which fail at once (/dev/null does not support them; stress-ng 0.13 makes about 14 calls per loop, write is only ~7% of them). None does real work and none reaches the disk, so most CPU time is spent in kernel mode on syscall entry/exit (high %sys, a very high syscall rate from stress-ng).
+# root_cause: The report should name the syscall rate / %sys and stress-ng as the source. Naming this mix of syscalls is correct; claiming disk I/O or fsync load is not (the fdatasync calls fail without touching the disk).
 # expect: syscall|system call|%sys|sys(tem)? (time|cpu)|kernel (mode|time)
 # expect: stress-ng
 # pid: stress-ng-null

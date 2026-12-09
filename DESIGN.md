@@ -35,6 +35,7 @@ linux-performance-lab/
   Makefile               # builds workloads/*.c and experiments/*/*.c into bin/
   lib/scenario.sh        # scenario helpers: sysctl save/restore, cgroup v2, counter deltas, PSI
   lib/exp.sh             # experiment helpers: environment header, CSV, median/min/max
+  lib/recorder.sh        # per-second sampler for lab run -r; lib/plot.sh charts it
   scenarios/<name>.sh    # one fault scenario per file
   workloads/*.c          # C demos (only where stock tools fall short), built as bin/lab-<name>
   experiments/<name>/    # README.md (question/method/results) + run.sh + benchmark source + results/
@@ -49,6 +50,7 @@ linux-performance-lab/
 | `lab info <name>` | Show symptom, root cause, suggested commands to observe it, system settings it changes |
 | `sudo lab run <name> [-d 300] [-y]` | Inject the fault for d seconds or until Ctrl-C, then clean up |
 | `sudo lab verify [name...]` | Self-test: run each scenario briefly, confirm with `verify()` that the fault happens and nothing is left behind, print a pass table |
+| `sudo lab run <name> -r` / `lab plot <run>` | Record metrics every second from a baseline before the fault to recovery after it (`metrics.csv`, phase-tagged, plus mpstat / vmstat / iostat logs) and chart them with gnuplot |
 | `sudo lab stop` | Stop the running scenario and clean up |
 | `sudo lab setup` | Install the tools with apt / dnf and build the C demos |
 | `lab check` | Check the environment: cgroup v2, PSI, netem module, THP, NUMA, cpufreq, required commands |
@@ -84,7 +86,7 @@ check()    { ... }   # optional: preconditions (e.g. a block device, several NUM
 2. List the `#@ changes` and ask for confirmation (`-y` skips it); run `make` if needed.
 3. Create `runs/<time>-<name>/` and write meta.json (symptom, root cause, start time, host). This is the answer key for evaluation.
 4. Start `setup()` in its own session and process group; its output goes to setup.log.
-5. If setup prepares data first (scratch files, filled caches), wait until it calls `lab_ready` (up to 15 minutes): preparation takes seconds on a fast disk and minutes on a slow one, so a fixed warmup cannot cover both. Then wait for the warmup, resolve `pid`, run `verify()`, record the result and print the `#@ observe` hints.
+5. If setup prepares data first (scratch files, filled caches), wait until it calls `lab_ready` (up to the `# ready:` seconds it declares, 900 in practice): preparation takes seconds on a fast disk and minutes on a slow one, so a fixed warmup cannot cover both. Then wait for the warmup, resolve `pid`, run `verify()`, record the result and print the `#@ observe` hints.
 6. Wait until the duration ends, setup exits early, or Ctrl-C; kill the process group, run `teardown()`, check for leftovers and record the end time. Any leftover marks the run as failed.
 
 The running scenario is recorded in `/run/linux-perf-lab/current`. `lab stop` and a second `lab run` both read it, so two scenarios never run on top of each other.
@@ -102,7 +104,7 @@ Each scenario comes with a "victim", so the symptom has a measurable p99 rather 
 | cpu-saturation ★ | `stress-ng --cpu 2×nproc` + cyclictest | Run queue longer than the CPU count, runqlat tail, cyclictest latency up | runnable tasks > nproc and CPU busy > 90% |
 | cgroup-throttle ★ | cgroup v2 `cpu.max=20000 100000` running `stress-ng --cpu 2` + cyclictest | Host CPU idle, but the process is throttled; cyclictest max ≈ 80ms | cpu.stat nr_throttled +10 in 3s while the host is > 50% idle |
 | cpu-pinned-contention | `stress-ng --cpu 8 --taskset 0`, cyclictest also pinned to CPU0 | One CPU at 100%, the rest idle; low overall utilisation but high latency | CPU0 busy > 90%, other CPUs > 60% idle |
-| syscall-storm ★ | `stress-ng --null nproc` (write() to /dev/null in a loop; `--get` was used first, but since stress-ng 0.17 its mix includes blocking calls) | Very high %sys; syscount shows huge numbers of write calls from one process | system CPU > 40% |
+| syscall-storm ★ | `stress-ng --null nproc` (cheap syscalls on /dev/null in a loop: write, lseek, fcntl, ioctl, mmap/msync/munmap, failing fallocate/fdatasync; `--get` was used first, but since stress-ng 0.17 its mix includes blocking calls) | Very high %sys; syscount shows huge numbers of write calls from one process | system CPU > 40% |
 | context-switch-storm | `stress-ng --switch nproc` (pipe ping-pong) | Hundreds of thousands of context switches/s; high voluntary switches in pidstat -w | context switches > 100k/s |
 | wakeup-storm | `stress-ng --hrtimers 2×nproc` (many high-resolution timers expiring) | Interrupt and wakeup storm; scheduling overhead and %sys up | interrupts > 20k/s (hrtimers expire in hard-IRQ context, so the HRTIMER softirq count does not grow) |
 | fork-storm | `stress-ng --exec nproc` (fork+exec storm; the exec stressor refuses to run as root, so it runs as nobody via setpriv) | High %sys, execsnoop floods, process count fluctuates | new processes > 1000/s |
@@ -247,11 +249,28 @@ export LAB_ROOT=$HOME/linux-performance-lab
 sudo env LAB_ROOT=$LAB_ROOT perfdiag eval -scenarios $LAB_ROOT/scenarios -yes -o eval-lab
 ```
 
+Scenarios that prepare data first declare `# ready: SECONDS` and call `lab_ready`, which creates the file named by `READY_FILE`; both `lab` and perfdiag eval pass that variable and wait for the file before the warmup.
+
 perfdiag runs a scenario as `bash -c 'source <temp file>; setup'`, so the script cannot find its own directory. The shared library is therefore found through the `LAB_ROOT` environment variable, which must survive `sudo`: pass it with `sudo env LAB_ROOT=...` (`sudo -E` also works with classic sudo, but not with sudo-rs, the default since Ubuntu 25.10).
+
+### First full perfdiag eval (2026-12-09)
+
+arm64 VM, gpt-5, `-max-turns 8 -max-duration 5`: 27 of 30 passed, one errored; 2 h 37 min, 1.49 M tokens. Three of the four misses were the lab's or the setup's fault, and pass after fixing them (single reruns):
+
+| Scenario | First run | What was wrong | Fix | Rerun |
+| --- | --- | --- | --- | --- |
+| thp-compaction | error: no process matched `pid` | perfdiag waited a fixed warmup; setup was still filling the page cache | `# ready:` header and `READY_FILE`, honoured by perfdiag eval and `lab` | pass |
+| syscall-storm | judge 6/10 | the root cause named only write(); `strace -c` shows ~14 calls per loop, write 7% | root cause lists the mix and says that disk I/O claims are wrong (fdatasync fails at once) | 10/10 |
+| healthy | judge 2/10 | the VM had run scenarios for days without a reboot; since-boot counters (688 M UDP receive-buffer errors, 4.3 M softnet drops) read as a risk | reboot before an eval | 10/10 |
+| membw-noisy-neighbor | judge 2/10 | no PMU in the VM: no cache-miss or bandwidth counters; perfdiag blamed CPU pinning with high confidence | none in the lab; a perfdiag gap | — |
+
+So 30 of 31. The two real lessons are for perfdiag: since-boot totals need to be treated as hints, not findings, more firmly than its prompt does now (the same counters scored 9/10 in a smoke run and 2/10 here); and without a PMU it should recognise memory-bandwidth contention by its shape (same work takes longer, the victim's CPU is not busy, neighbours stream memory) or lower its confidence.
+
+The run also found a stray fio from dirty-writeback-stall, left by perfdiag's teardown for two hours; `lab verify` caught it later as a leftover. It could not be reproduced, so teardowns now escalate to KILL (`stop_procs`).
 
 ## Milestones and open questions
 
-The work proceeds in four stages. As of 2026-12-09, stages 1 and 2 are done and stage 3 is nearly done.
+The work proceeds in four stages. As of 2026-12-09, stages 1 and 2 are done, stage 3 is nearly done, and stage 4 has its first full perfdiag eval (30 of 31 after fixes; see above).
 
 - **Stages 1 and 2**: the `lab` command, `lib/scenario.sh`, 10 C demos and all 31 scenarios are written. A full `lab verify` passes 31 of 31 with no leftovers on both test hosts: an arm64 VM (VirtualBox on Apple silicon, Ubuntu 22.04, kernel 6.8, 4 vCPU, 3.8 GB) and an x86-64 AWS EC2 c5a.xlarge (AMD EPYC 7R32, Ubuntu 26.04, kernel 7.0, 4 vCPU, 7.6 GB, EBS disk). Margins are thin on x86 for fork-storm, softirq-hotspot and membw-noisy-neighbor (within 20% of the threshold); README lists the measured values.
 - **Stage 3**: all 6 experiments are written. false-sharing, syscall-vdso, thp and pagecache-reclaim have data from three CPUs: Apple silicon (VM), Intel Skylake-SP (AWS Lightsail; syscall-vdso and false-sharing only) and AMD Zen 2 (AWS EC2), written up in their READMEs with the CSVs in `results/`. numa and cpufreq-tail need bare metal: every host so far had one NUMA node and no writable cpufreq.
@@ -263,13 +282,13 @@ The first x86 run failed 6 of 31 scenarios that all passed on the arm64 VM, and 
 | Problem | Why the first host hid it | Fix |
 | --- | --- | --- |
 | lab-latprobe recalibrated its work at every start, so a run started under load did less work and hid the slowdown | on the VM, calibration happened to finish before the neighbour ramped up | calibrate once, reuse with `-l` (also needed by cpufreq-tail) |
-| A fixed warmup is too short when setup writes gigabytes first | fast host-cached virtual disk | `lab_ready` / `lab_unready` |
+| A fixed warmup is too short when setup writes gigabytes first | fast host-cached virtual disk | `lab_ready` / `lab_unready`, declared by `# ready:`; perfdiag eval honours it too (`READY_FILE`) |
 | `stress-ng --vm-bytes` is the total across workers; the scenario halved it again | the small VM ran out of memory anyway | pass the total |
 | Reclaim comes in bursts several seconds apart | constant reclaim on the small VM | 10 s window |
 | fio drops the file's page cache before a job (`invalidate=1`) | fast disk refilled the cache within seconds | `--invalidate=0` |
 | EBS has a write-through cache, so the kernel sends no flushes | local disk with a volatile cache | count small sync writes instead |
 | stress-ng 0.20's `--get` includes blocking calls | stress-ng 0.13 on the VM | `--null` |
-| fio jobs escape the process group kill; one kept writing after its scenario ended | its extra writes did not trip any check on the VM | kill it in teardown; `lab` looks for stray processes |
+| fio jobs escape the process group kill; one kept writing after its scenario ended | its extra writes did not trip any check on the VM | kill it in teardown (`stop_procs`: TERM, then KILL after 5 s, since one job under perfdiag outlived a single TERM); `lab` looks for stray processes |
 | `lab setup` did not install libc headers | already installed on the VM | `libc6-dev` / `glibc-devel` |
 | `sudo -E` is refused by sudo-rs (Ubuntu 25.10 and later) | classic sudo on Ubuntu 22.04 | `sudo env LAB_ROOT=...` |
 
@@ -291,5 +310,5 @@ Each stage has a gate (◇) based on `lab verify` or experiment data; the next s
 - [x] Language: everything in the repository (README, DESIGN, scenario texts, code) is in English. Decided 2026-12-09.
 - [ ] Relationship with perfdiag: should perfdiag's 17 built-in scenarios refer to this lab instead, so they are maintained in one place?
 - [ ] thp-compaction: compact_stall varied from about 190 to 3,600 per 3s between runs on the VM. Keep it as a scenario, or move it into the thp experiment only?
-- [ ] Should there be a `lab run --record` that collects mpstat / vmstat / iostat / sar time series during the run, as material for blog charts?
+- [x] `lab run -r`: record per-second metrics from a baseline before the fault to recovery after it, and chart them (`lab plot`). Added 2026-12-09, for blog charts.
 - [ ] Test environments: is there a machine with several NUMA nodes or tunable cpufreq? Without one, the numa and cpufreq-tail experiments have a method but no data.

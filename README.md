@@ -45,7 +45,8 @@ Requirements: Linux with cgroup v2, bash, make, a C compiler, and per scenario t
 | --- | --- |
 | `lab list [-c CATEGORY] [-t TAG]` | List scenarios by category (`cpu`, `memory`, `disk`, `network`, `baseline`); `-t app-bug` lists those whose root cause is application code |
 | `lab info NAME` | Symptom, root cause, the keywords a diagnosis must contain, commands to watch it, system changes |
-| `sudo lab run NAME [-d SEC] [-y] [-q]` | Inject the fault for SEC seconds (default 300) or until Ctrl-C. `-y` skips the confirmation, `-q` hides the live log |
+| `sudo lab run NAME [-d SEC] [-y] [-q] [-r]` | Inject the fault for SEC seconds (default 300) or until Ctrl-C. `-y` skips the confirmation, `-q` hides the live log, `-r` records metrics (see below) |
+| `lab plot [RUN_DIR \| NAME]` | Chart a recorded run as `metrics.png` (needs gnuplot); NAME picks that scenario's latest recorded run |
 | `sudo lab verify [NAME...] [-v]` | Run each scenario briefly and check with `verify()` that the fault happens and teardown leaves nothing behind |
 | `sudo lab stop` | Stop the running scenario (from another terminal) and clean up |
 | `lab check` | Kernel features, tools, and which scenarios can run here |
@@ -70,7 +71,7 @@ Grouped by the subsystem where the symptom shows (the USE-method order of invest
 | cpu-saturation | `stress-ng --cpu 2×nproc` | runnable tasks > nproc, CPU busy > 90% | 9 runnable, 100% | 9 runnable, 100% |
 | cgroup-throttle | cgroup `cpu.max 20000 100000` + `stress-ng --cpu 2` | nr_throttled +10 in 3s, host > 50% idle | +30, 95% idle | +31, 95% idle |
 | cpu-pinned-contention | `stress-ng --cpu 8 --taskset 0` | CPU0 > 90% busy, others > 60% idle | 100% / 100% idle | 100% / 100% idle |
-| syscall-storm | `stress-ng --null` (write() to /dev/null in a loop) | system CPU > 40% | 84% | 65% |
+| syscall-storm | `stress-ng --null` (cheap syscalls on /dev/null in a loop) | system CPU > 40% | 84% | 65% |
 | context-switch-storm | `stress-ng --switch` | > 100 k context switches/s | 3.46 M/s | 915 k/s |
 | wakeup-storm | `stress-ng --hrtimers` | > 20 k interrupts/s | 90 k/s | 229 k/s |
 | fork-storm | `stress-ng --exec` (as nobody: it refuses root) | > 1000 new processes/s | 10.4 k/s | 1.1 k/s ⚠ |
@@ -132,13 +133,22 @@ Grouped by the subsystem where the symptom shows (the USE-method order of invest
 
 Each experiment's README has the method and the results measured so far, with the environment they were measured in. `REPEAT=N` (default 5) sets the repetitions per data point; tables report median, min and max. An experiment whose requirements are not met prints `skip:` and why.
 
+## Recording a run
+
+`sudo lab run NAME -r` records the whole run for charts and write-ups:
+
+- It samples for 10 s before injecting (baseline) and 10 s after teardown (recovery); `RECORD_PAD=SEC` changes both.
+- Every second, `lib/recorder.sh` appends one row to `metrics.csv`: CPU split (usr, sys, iowait, irq+soft, steal, idle), runnable tasks, context switches, interrupts and forks per second, MemAvailable, page cache, dirty and anonymous memory, reclaim scans, major faults, allocation and compaction stalls, disk reads/writes and utilisation, NIC and loopback traffic, TCP retransmits, UDP receive-buffer and listen-queue drops, conntrack entries, and PSI. Each row carries its phase: `baseline`, `prepare` (scenarios that prepare data first), `fault`, `teardown`, `after`; `phases.csv` lists when each began.
+- If sysstat is installed, the stock tools' own output is kept too (`mpstat.txt`, `vmstat.txt`, `iostat.txt`), for reading by eye.
+- With gnuplot installed (`lab setup` tries to install it), the run ends with a seven-panel chart, `metrics.png`, each phase on its own background colour; `lab plot` redraws it.
+
 ## How a run works
 
 1. Check: Linux, root, the `requires` commands, and the scenario's own `check()` (e.g. "needs a real block device").
 2. Show the system changes it will make (`#@ changes`) and ask, unless `-y`. Build the C demos if needed.
 3. Write `runs/<time>-<name>/meta.json`: symptom, root cause, start time, host. This is the answer key.
 4. Start `setup()` in its own session and process group; its output goes to `setup.log` and is shown live.
-5. If the scenario prepares data first (writes scratch files, fills caches), wait until `setup()` calls `lab_ready`: that takes seconds on a fast disk and minutes on a slow one. Then wait for the warmup, run `verify()` and print its evidence; print suggested commands to watch the fault.
+5. If the scenario prepares data first (writes scratch files, fills caches), wait until `setup()` calls `lab_ready` (the scenario declares `# ready: SECONDS`, the longest wait): that takes seconds on a fast disk and minutes on a slow one. Then wait for the warmup, run `verify()` and print its evidence; print suggested commands to watch the fault.
 6. Wait for the duration, Ctrl-C or `lab stop`; kill the process group; run `teardown()`.
 7. Check for leftovers: unrestored sysctls, `lab-*` cgroups, netem on lo, iptables rules tagged `lab-`, scratch files, and stray processes (programs from `bin/`, `fio --name=lab-*`, anything using the scratch directory; fio moves its jobs into a new session, out of reach of the process group kill). Any leftover marks the run as failed, and stray processes are killed so they cannot disturb the next run.
 
@@ -151,7 +161,22 @@ export LAB_ROOT=$HOME/linux-performance-lab
 sudo env LAB_ROOT=$LAB_ROOT perfdiag eval -scenarios $LAB_ROOT/scenarios -yes -o eval-lab
 ```
 
-Every scenario has `symptom`, `root_cause`, `expect` keywords and, where it makes sense, a `pid` pattern for `{pid}`.
+Every scenario has `symptom`, `root_cause`, `expect` keywords and, where it makes sense, a `pid` pattern for `{pid}`. Scenarios that prepare data first declare `# ready: SECONDS`; perfdiag waits for setup to signal (through `READY_FILE`) before the warmup.
+
+### Results
+
+The first full run (2026-12-09, arm64 VM, gpt-5, `-max-turns 8 -max-duration 5`): **27 of 30 passed**, one more errored before diagnosis; 2 h 37 min, 1.49 M tokens. After fixing what was the lab's or the setup's fault and rerunning those three once each, **30 of 31 pass**:
+
+| Scenario | First run | Rerun | Cause |
+| --- | --- | --- | --- |
+| thp-compaction | error | pass | perfdiag did not wait for setup to finish preparing; it now honours `# ready:` |
+| syscall-storm | 6/10 | 10/10 | The root cause said "write() to /dev/null"; `strace -c` shows stress-ng 0.13's null worker makes ~14 calls per loop (lseek, fcntl, ioctl, mmap/msync/munmap, write, and fallocate/fdatasync that fail at once), write only 7% of them. perfdiag had named that mix; the root cause now does too |
+| healthy | 2/10 | 10/10 | Days of scenario runs without a reboot had left huge since-boot drop counters, which perfdiag read as a risk; after a reboot it reports healthy |
+| membw-noisy-neighbor | 2/10 | — | **perfdiag's gap**: the VM has no PMU, so cache misses and memory bandwidth cannot be measured; it blamed CPU pinning, with high confidence |
+
+The other 27 scored 8–10 (judge mean 9.6). Each rerun is a single run: model output varies, so `-runs 3` is needed to call them stable.
+
+Reboot before a full eval, or `healthy` measures the lab's own history.
 
 ## Safety
 
@@ -185,7 +210,7 @@ verify()   { ...; }   # optional: print evidence, return 0 if the fault is happe
 check()    { ...; }   # optional: print why it cannot run here and return 1
 ```
 
-Prefer stock tools; write a C demo in `workloads/` only when no tool produces the behaviour, and say why in its header. `lib/scenario.sh` has helpers for saving/restoring sysctls and sysfs files, cgroup v2, netem on lo, counter deltas, PSI, and latency victims (cyclictest, netperf TCP_RR). Verify against rates in a sampling window, never since-boot totals, so leftovers from an earlier run cannot pass the check. If setup prepares data before the fault starts, call `lab_ready` when it is running (and `lab_unready` in teardown) instead of relying on a long warmup. To compare a victim before and after, calibrate once and reuse the result (`lab-latprobe -l`): calibrating again under load hides the slowdown.
+Prefer stock tools; write a C demo in `workloads/` only when no tool produces the behaviour, and say why in its header. `lib/scenario.sh` has helpers for saving/restoring sysctls and sysfs files, cgroup v2, netem on lo, counter deltas, PSI, and latency victims (cyclictest, netperf TCP_RR). Verify against rates in a sampling window, never since-boot totals, so leftovers from an earlier run cannot pass the check. If setup prepares data before the fault starts, declare `# ready: 900`, call `lab_ready` when the fault is running (and `lab_unready` in teardown) instead of relying on a long warmup. `perfdiag eval` honours the same header: both runners pass `READY_FILE` and wait for it. To compare a victim before and after, calibrate once and reuse the result (`lab-latprobe -l`): calibrating again under load hides the slowdown.
 
 ## Layout
 
@@ -196,5 +221,8 @@ lib/exp.sh            helpers for experiments
 scenarios/*.sh        fault scenarios
 workloads/*.c         C demos -> bin/lab-*
 experiments/*/        run.sh, README.md, bench sources -> bin/exp-*, results/*.csv
-runs/                 one directory per scenario run: meta.json, setup.log, verify.txt
+lib/recorder.sh       per-second sampler behind lab run -r
+lib/plot.sh           gnuplot chart of a recorded run
+runs/                 one directory per scenario run: meta.json, setup.log, verify.txt;
+                      with -r also metrics.csv, phases.csv, mpstat/vmstat/iostat.txt, metrics.png
 ```
