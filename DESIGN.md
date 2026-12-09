@@ -128,7 +128,7 @@ Each scenario comes with a "victim", so the symptom has a measurable p99 rather 
 | io-latency ★ | fio 4k random direct writes, iodepth 64 × 4 | High iostat await / aqu-sz, biolatency tail | disk %util > 80 (libaio waits do not count toward PSI io) |
 | fsync-storm | `fio --rw=randwrite --bs=4k --fdatasync=1 --numjobs=16` | High write latency, frequent journal commits; low throughput but high IOPS | whole-disk flush requests > 100/s (/proc/diskstats) |
 | dirty-writeback-stall | `vm.dirty_bytes=8M` with dd doing heavy buffered writes; a single-job fio fdatasync as the victim | Writers blocked in balance_dirty_pages, fsync spikes in the victim | writeback:balance_dirty_pages tracepoint > 100 hits in 3s (on a fast disk each pause is short, so stack sampling rarely catches it) |
-| cgroup-io-throttle | cgroup `io.max wbps=1M` running sequential dd writes | The process writes very slowly, but the disk is idle | cgroup writes between 300 KB/s and 2 MB/s while the disk is > 50% idle (needs a real block device; skipped on Docker overlay) |
+| cgroup-io-throttle | cgroup `io.max wbps=1M` running sequential dd writes | The process writes very slowly, but the disk is idle | cgroup writes between 300 KB/s and 2 MB/s while the disk is > 50% idle (needs a real block device; skipped otherwise) |
 | fd-leak | `ulimit -n 1024`, `lab-fdleak` opens and never closes (stress-ng --open closes in a loop, which is not a leak) | The application reports EMFILE / Too many open files | more than 1000 entries in /proc/<pid>/fd |
 
 ### Network (9, all on lo)
@@ -171,7 +171,7 @@ Conventions for experiment results:
 - Each run writes one CSV to `experiments/<name>/results/<hostname>-<date>.csv` and prints a Markdown table in the terminal.
 - Each data point is repeated 5 times; reports give the median, min and max, to avoid single-run noise.
 - The CSV header records the environment: kernel version, CPU model, core count, virtualisation, THP / governor settings.
-- Conclusions in a README must state the environment they were measured in. Numbers from VMs or Docker Desktop (linuxkit kernel, Apple silicon) are labelled as such and not mixed with bare-metal numbers.
+- Conclusions in a README must state the environment they were measured in. Numbers from VMs are labelled as such and not mixed with bare-metal numbers.
 
 ## Tool choices
 
@@ -235,7 +235,8 @@ Scenarios should run only in a disposable Linux VM or privileged container: they
 | --- | --- | --- |
 | VirtualBox / KVM / cloud VM (recommended) | all | cpufreq-tail and numa are usually skipped (no cpufreq, single node) |
 | Bare metal | all | only on a test machine that can be rebuilt at any time |
-| Docker Desktop (Mac) | most CPU, memory and network scenarios | needs `--privileged --pid=host --cgroupns=host`; cgroup-io-throttle is skipped on overlay, and io-latency measures a virtual disk; no bcc (no kernel headers), bpftrace works. Not yet tested |
+
+Containers, Docker Desktop included, are not supported: scenarios change kernel-wide settings (sysctls, cgroups, tc, iptables) that every container on the host shares, and an overlay root file system breaks the disk scenarios. Use a VM instead.
 
 Before running, `lab check` lists: kernel version, whether cgroup v2 is mounted, whether PSI is enabled, whether the `sch_netem` and `nf_conntrack` modules load, THP mode, NUMA node count, whether cpufreq is writable, and which scenarios will be skipped as a result.
 
@@ -254,16 +255,16 @@ The work proceeds in four stages. As of 2026-12-09, stages 1 and 2 are done and 
 
 - **Stages 1 and 2**: the `lab` command, `lib/scenario.sh`, 10 C demos and all 31 scenarios are written. On the test VM (Ubuntu 22.04, kernel 6.8, arm64, 4 vCPU, 3.8 GB), a full `lab verify` passes 31 of 31 with no leftovers.
 - **Stage 3**: all 6 experiments are written. false-sharing, syscall-vdso, thp and pagecache-reclaim have data from the VM, written up in their READMEs with the CSVs in `results/`. numa and cpufreq-tail are skipped on the VM (single NUMA node, no writable cpufreq) and need bare metal.
-- **Gate change**: stage 1's gate was "verify passes in Docker"; verification moved to the VM instead, and Docker has not been tested yet.
+- **x86**: the syscall-vdso and false-sharing experiments also have results from an AWS Xeon (Skylake-SP). The scenarios have not run on x86 yet: the only x86 host available serves live traffic and has 412 MB of RAM.
 
 ```
 [1 Skeleton & migration] ──▶ [2 More scenarios] ──▶ [3 Experiments]      ──▶ [4 Evaluation & content]
  lab CLI and libraries        remaining 24 scenarios  6 experiments, run.sh   full perfdiag eval
  lab setup installs tools     remaining C demos       one data set each on     pass rate per scenario
- migrate inject.sh scenarios  lab check                VM and Docker           blog series
+ migrate inject.sh scenarios  lab check                arm64 and x86 hosts     blog series
                                                       results in READMEs
        ◇                          ◇                        ◇                       ◇
- verify passes in Docker      verify ≥ 90% on a VM    every experiment has     first blog post
+ verify passes on a VM        verify ≥ 90% on a VM    every experiment has     first blog post
                                                       numbers and a conclusion  published
 ```
 
