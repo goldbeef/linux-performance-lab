@@ -44,6 +44,6 @@ setup() {
   exec "$b" -s 1G
 }
 
-teardown() { lab_unready; restore_choice "$THP/defrag"; restore_choice "$THP/enabled"; rm -rf "$DIR"; }
+teardown() { lab_unready; pkill -f 'fio --name=lab-thpfill' 2>/dev/null; restore_choice "$THP/defrag"; restore_choice "$THP/enabled"; rm -rf "$DIR"; }
 
 verify() { expect_gt "compact_stall growth in 3s" "$(delta 3 vmstat_get compact_stall)" 20; }

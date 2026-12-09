@@ -109,6 +109,14 @@ cmd_info() {
 # ---------- run ----------
 
 # leftovers: what a scenario failed to undo. Prints one line per problem.
+# stray_pids: processes the lab started that outlived teardown. The process
+# group kill misses some: fio puts its job processes in a new session.
+stray_pids() {
+  local st=${LAB_STATE:-/var/tmp/linux-perf-lab}
+  { pgrep -f "^$LAB_ROOT/bin/(lab|exp)-"; pgrep -f -- "fio --name=lab-"; pgrep -f -- "$st/data/"; } 2>/dev/null |
+    grep -vx "$$" | sort -un | tr '\n' ' '
+}
+
 leftovers() {
   local st=${LAB_STATE:-/var/tmp/linux-perf-lab} f
   for f in "$st"/orig*; do [ -e "$f" ] && echo "not restored: $(basename "$f" | sed 's/^orig//; s/_/\//g')"; done
@@ -116,7 +124,8 @@ leftovers() {
   tc qdisc show dev lo 2>/dev/null | grep -q netem && echo "netem qdisc left on lo"
   command -v iptables-save >/dev/null && [ "$(iptables-save 2>/dev/null | grep -c -- '--comment lab-')" != 0 ] &&
     echo "iptables rules left: $(iptables-save | grep -c -- '--comment lab-') with comment lab-*"
-  pgrep -f "^$LAB_ROOT/bin/lab-" >/dev/null && echo "processes left: $(pgrep -f "^$LAB_ROOT/bin/lab-" | tr '\n' ' ')"
+  local pids; pids=$(stray_pids)
+  [ -n "$pids" ] && echo "processes left: $(for p in $pids; do ps -o pid=,args= -p "$p" | cut -c1-80; done | tr -s ' ' | paste -sd ';' -)"
   [ -n "$(ls -A "$st/data" 2>/dev/null)" ] && echo "scratch data left: $(ls "$st/data" | tr '\n' ' ')"
   true
 }
@@ -143,6 +152,12 @@ finish() {
     echo "$left" | sed 's/^/lab: LEFTOVER: /' >&2
     echo "$left" > "$RUN_DIR/leftovers.txt"
     VERIFY_RESULT=dirty
+    # Kill stray processes anyway, so they do not disturb the next run.
+    local pids; pids=$(stray_pids)
+    if [ -n "$pids" ]; then
+      kill -TERM $pids 2>/dev/null; sleep 1; kill -KILL $pids 2>/dev/null
+      echo "lab: killed stray processes: $pids" >&2
+    fi
   fi
   write_meta "$(date -Is)"
   give_back "$RUN_DIR"
