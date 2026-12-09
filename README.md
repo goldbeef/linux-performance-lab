@@ -34,10 +34,10 @@ sudo ./lab setup          # apt/dnf: stress-ng fio iperf3 netperf rt-tests gcc m
 ./lab list
 ./lab info cgroup-throttle
 sudo ./lab run cgroup-throttle -d 120   # inject; Ctrl-C stops early and cleans up
-sudo ./lab verify          # self-test every scenario (~12 minutes)
+sudo ./lab verify          # self-test every scenario (15-25 minutes, longer on slow disks)
 ```
 
-Requirements: Linux with cgroup v2, bash, make, a C compiler, and per scenario the tools in its `requires` line. Tested on Ubuntu 22.04, kernel 6.8, arm64 (VirtualBox, 4 vCPU, 3.8 GiB).
+Requirements: Linux with cgroup v2, bash, make, a C compiler, and per scenario the tools in its `requires` line. Tested on arm64 (Ubuntu 22.04, kernel 6.8, VirtualBox) and x86-64 (Ubuntu 26.04, kernel 7.0, AWS EC2); all 31 scenarios pass on both. Containers are not supported.
 
 ## Commands
 
@@ -56,63 +56,68 @@ Requirements: Linux with cgroup v2, bash, make, a C compiler, and per scenario t
 
 Grouped by the subsystem where the symptom shows (the USE-method order of investigation). `app-bug` marks scenarios whose root cause is in application code. "Injected with" names the tool; `lab-*` are the small C demos in `workloads/`, written only where no stock tool can produce the behaviour.
 
-"Verified by" is the signal `lab verify` checks. The numbers are from one `lab verify` run on the test VM.
+"Check" is the signal `lab verify` tests, with its threshold. The two right-hand columns are what one full `lab verify` run measured on each test host (both 31/31, 2026-12-09):
+
+- **arm64**: VirtualBox VM on Apple silicon, 4 vCPU, 3.8 GiB, Ubuntu 22.04, kernel 6.8, stress-ng 0.13.
+- **x86-64**: AWS EC2 c5a.xlarge, AMD EPYC 7R32, 4 vCPU (2 cores × 2 SMT), 7.6 GiB, EBS gp3 disk, Ubuntu 26.04, kernel 7.0, stress-ng 0.20.
+
+⚠ marks a value within 20% of its threshold.
 
 ### CPU and scheduling (9)
 
-| Scenario | Injected with | Verified by (measured) |
-| --- | --- | --- |
-| cpu-saturation | `stress-ng --cpu 2×nproc` | runnable tasks 9 on 4 CPUs, CPU 100% busy |
-| cgroup-throttle | cgroup `cpu.max 20000 100000` + `stress-ng --cpu 2` | nr_throttled +30 in 3s while the host is 94% idle |
-| cpu-pinned-contention | `stress-ng --cpu 8 --taskset 0` | CPU0 100% busy, other CPUs 100% idle |
-| syscall-storm | `stress-ng --get` | 87% of CPU time in system mode |
-| context-switch-storm | `stress-ng --switch` | 3.6 M context switches/s |
-| wakeup-storm | `stress-ng --hrtimers` | 92 k interrupts/s (idle: ~120/s) |
-| fork-storm | `stress-ng --exec` (as nobody: it refuses root) | 9.7 k new processes/s |
-| false-sharing | `lab-falseshare` | padded counters 3.9× faster than packed, CPU 100% |
-| lock-contention `app-bug` | `lab-lockconvoy` (sleeps while holding a mutex) | 15 of 17 threads in futex wait, process 96% idle |
+| Scenario | Injected with | Check | arm64 | x86-64 |
+| --- | --- | --- | --- | --- |
+| cpu-saturation | `stress-ng --cpu 2×nproc` | runnable tasks > nproc, CPU busy > 90% | 9 runnable, 100% | 9 runnable, 100% |
+| cgroup-throttle | cgroup `cpu.max 20000 100000` + `stress-ng --cpu 2` | nr_throttled +10 in 3s, host > 50% idle | +30, 95% idle | +31, 95% idle |
+| cpu-pinned-contention | `stress-ng --cpu 8 --taskset 0` | CPU0 > 90% busy, others > 60% idle | 100% / 100% idle | 100% / 100% idle |
+| syscall-storm | `stress-ng --null` (write() to /dev/null in a loop) | system CPU > 40% | 84% | 65% |
+| context-switch-storm | `stress-ng --switch` | > 100 k context switches/s | 3.46 M/s | 915 k/s |
+| wakeup-storm | `stress-ng --hrtimers` | > 20 k interrupts/s | 90 k/s | 229 k/s |
+| fork-storm | `stress-ng --exec` (as nobody: it refuses root) | > 1000 new processes/s | 10.4 k/s | 1.1 k/s ⚠ |
+| false-sharing | `lab-falseshare` | padded > 2× packed throughput, CPU > 90% | 4.1×, 100% | 14.0×, 100% |
+| lock-contention `app-bug` | `lab-lockconvoy` (sleeps while holding a mutex) | > half the threads in futex wait, process > 50% idle | 15 of 17, 97% idle | 15 of 17, 95% idle |
 
 ### Memory (7)
 
-| Scenario | Injected with | Verified by (measured) |
-| --- | --- | --- |
-| memory-pressure | `stress-ng --vm` holding 85% of MemAvailable + a buffered `fio` reader | 87 k pages reclaimed in 3s |
-| memcg-reclaim | cgroup `memory.high=150M` + `stress-ng --vm 400M` | memory.events `high` +137 in 3s, host has 3.1 GB available |
-| memory-leak `app-bug` | `lab-memleak` (20 MB/s, never freed) | RSS +98 MB in 5s |
-| page-cache-thrash | cgroup `memory.max=128M` + `fio --ioengine=mmap` random reads of 512M | 22 k major faults in 3s in the cgroup |
-| thp-compaction | THP `defrag=always`, page cache filling RAM, `lab-thpalloc` | compact_stall +3.6 k in 3s |
-| dentry-bloat | shell loops testing for missing files (`[ -e ]`, no fork) | 3.4 M negative dentries |
-| membw-noisy-neighbor | `stress-ng --stream` beside `lab-latprobe -m 64M` | the same work takes 1.9× longer |
+| Scenario | Injected with | Check | arm64 | x86-64 |
+| --- | --- | --- | --- | --- |
+| memory-pressure | `stress-ng --vm` holding 85% of MemAvailable + a buffered `fio` reader | > 10 k pages scanned by reclaim in 10s | 2.5 M | 95 k |
+| memcg-reclaim | cgroup `memory.high=150M` + `stress-ng --vm 400M` | memory.events high +10 in 3s, host > 500 MB available | +119, 3.1 GB | +120, 7.1 GB |
+| memory-leak `app-bug` | `lab-memleak` (20 MB/s, never freed) | RSS +50 MB in 5s | +98 MB | +98 MB |
+| page-cache-thrash | cgroup `memory.max=128M` + `fio --ioengine=mmap` random reads of 512M | cgroup major faults +1000 and memory.events max growing, in 3s | 20.8 k, +351 | 5.2 k, +80 |
+| thp-compaction | THP `defrag=always`, page cache filling all free memory, `lab-thpalloc` | compact_stall +20 in 3s | +11.2 k | +297 |
+| dentry-bloat | shell loops testing for missing files (`[ -e ]`, no fork) | > 1 M negative dentries | 4.0 M | 2.3 M |
+| membw-noisy-neighbor | `stress-ng --stream` on other cores beside `lab-latprobe -m 64M` | same work > 1.3× slower than alone | 2.15× | 1.43× ⚠ |
 
 ### Disk and file system (5)
 
-| Scenario | Injected with | Verified by (measured) |
-| --- | --- | --- |
-| io-latency | `fio` 4k random direct writes, iodepth 64 × 4 | disk 97% utilised |
-| fsync-storm | `fio --fdatasync=1` × 16 jobs | 866 flushes/s |
-| dirty-writeback-stall | `vm.dirty_bytes=8M` + `dd` buffered writes | 3.6 k `balance_dirty_pages` throttling events in 3s |
-| cgroup-io-throttle | cgroup `io.max wbps=1048576` + `dd oflag=direct` | cgroup writes 1024 KB/s, disk 100% idle |
-| fd-leak `app-bug` | `ulimit -n 1024` + `lab-fdleak` | 1024 open fds, EMFILE in the log |
+| Scenario | Injected with | Check | arm64 | x86-64 |
+| --- | --- | --- | --- | --- |
+| io-latency | `fio` 4k random direct writes, iodepth 64 × 4 | disk > 80% utilised | 100% | 100% |
+| fsync-storm | `fio --fdatasync=1` × 16 jobs | > 100 flushes/s; on write-through disks (EBS) > 500 writes/s | 900 flushes/s | 3.3 k writes/s (no flushes: write-through) |
+| dirty-writeback-stall | `vm.dirty_bytes=8M` + `dd` buffered writes | > 100 `balance_dirty_pages` events in 3s | 4.2 k | 333 |
+| cgroup-io-throttle | cgroup `io.max wbps=1048576` + `dd oflag=direct` | cgroup writes 0.3–2 MB/s, disk > 50% idle | 1024 KB/s, 100% idle | 1024 KB/s, 99% idle |
+| fd-leak `app-bug` | `ulimit -n 1024` + `lab-fdleak` | > 1000 open fds | 1024 | 1024 |
 
 ### Network, all on loopback (9)
 
-| Scenario | Injected with | Verified by (measured) |
-| --- | --- | --- |
-| net-loss | netem `loss 5% delay 20ms` + `netperf` | 22 retransmitted segments in 3s |
-| net-delay-jitter | netem `delay 50ms 30ms` + `netperf TCP_RR` | ping RTT 99 ms |
-| listen-overflow | `lab-sockdemo server -b 4 -a 100` + 32 short-connection clients | ListenOverflows +54 in 3s |
-| close-wait-leak `app-bug` | `lab-sockdemo server -n` (never closes) | 2155 CLOSE-WAIT sockets |
-| ephemeral-port-exhaustion | `ip_local_port_range` 200 ports, `tcp_tw_reuse=0`, `lab-sockdemo client` | 200 TIME-WAIT sockets (every port), EADDRNOTAVAIL in the log |
-| conntrack-full | `nf_conntrack_max=256`, conntrack on lo only | table 256/256, conntrack drops |
-| tcp-small-buffers | `tcp_rmem` max 16K + netem 20ms + `iperf3` | 198 KB/s over loopback |
-| udp-rcvbuf-overflow | `iperf3 -u -b 1G -w 4K` | 47 k Udp RcvbufErrors in 3s |
-| softirq-hotspot | lo `rps_cpus=1` + 3 small-packet `iperf3 -u` streams | 83% of NET_RX softirqs on CPU0 |
+| Scenario | Injected with | Check | arm64 | x86-64 |
+| --- | --- | --- | --- | --- |
+| net-loss | netem `loss 5% delay 20ms` + `netperf` | > 10 retransmitted segments in 3s | 20 | 24 |
+| net-delay-jitter | netem `delay 50ms 30ms` + `netperf TCP_RR` | ping RTT > 50 ms | 105 ms | 101 ms |
+| listen-overflow | `lab-sockdemo server -b 4 -a 100` + 32 short-connection clients | ListenOverflows growing | +54 in 3s | +55 in 3s |
+| close-wait-leak `app-bug` | `lab-sockdemo server -n` (never closes) | > 500 CLOSE-WAIT sockets | 2149 | 2176 |
+| ephemeral-port-exhaustion | `ip_local_port_range` 200 ports, `tcp_tw_reuse=0`, `lab-sockdemo client` | > 150 TIME-WAIT sockets | 200 (every port) | 200 (every port) |
+| conntrack-full | `nf_conntrack_max=256`, conntrack on lo only | conntrack drops growing | 256/256, 8 drops in 3s | 256/256, 8 drops in 3s |
+| tcp-small-buffers | `tcp_rmem` max 16K + netem 20ms + `iperf3` | lo traffic 20 KB/s–2 MB/s | 192 KB/s | 218 KB/s |
+| udp-rcvbuf-overflow | `iperf3 -u -b 1G -w 4K` | > 100 Udp RcvbufErrors in 3s | 48.6 k | 574 |
+| softirq-hotspot | lo `rps_cpus=1` + 3 small-packet `iperf3 -u` streams | > 5 k NET_RX/s, > 60% of it on CPU0 | 43.8 k/s, 76% | 19.3 k/s, 64% ⚠ |
 
 ### Baseline (1)
 
-| Scenario | Injected with | Verified by |
-| --- | --- | --- |
-| healthy | nothing | CPU idle; a diagnosis should find no problem (false-positive check) |
+| Scenario | Injected with | Check | arm64 | x86-64 |
+| --- | --- | --- | --- | --- |
+| healthy | nothing | CPU > 80% idle; a diagnosis should find no problem (false-positive check) | 100% idle | 100% idle |
 
 ## Experiments
 
@@ -133,9 +138,9 @@ Each experiment's README has the method and the results measured so far, with th
 2. Show the system changes it will make (`#@ changes`) and ask, unless `-y`. Build the C demos if needed.
 3. Write `runs/<time>-<name>/meta.json`: symptom, root cause, start time, host. This is the answer key.
 4. Start `setup()` in its own session and process group; its output goes to `setup.log` and is shown live.
-5. After the warmup, run `verify()` and print its evidence; print suggested commands to watch the fault.
+5. If the scenario prepares data first (writes scratch files, fills caches), wait until `setup()` calls `lab_ready`: that takes seconds on a fast disk and minutes on a slow one. Then wait for the warmup, run `verify()` and print its evidence; print suggested commands to watch the fault.
 6. Wait for the duration, Ctrl-C or `lab stop`; kill the process group; run `teardown()`.
-7. Check for leftovers (unrestored sysctls, `lab-*` cgroups, netem on lo, iptables rules tagged `lab-`, stray demo processes, scratch files). Any leftover marks the run as failed.
+7. Check for leftovers: unrestored sysctls, `lab-*` cgroups, netem on lo, iptables rules tagged `lab-`, scratch files, and stray processes (programs from `bin/`, `fio --name=lab-*`, anything using the scratch directory; fio moves its jobs into a new session, out of reach of the process group kill). Any leftover marks the run as failed, and stray processes are killed so they cannot disturb the next run.
 
 ## Using it with perfdiag
 
@@ -175,12 +180,12 @@ A scenario is one bash file in `scenarios/`:
 . "${LAB_ROOT:?export LAB_ROOT=<path to linux-performance-lab>}/lib/scenario.sh"
 
 setup()    { ...; }   # start the fault and block; the process group is killed at the end
-teardown() { ...; }   # undo system changes; idempotent
+teardown() { ...; }   # undo system changes and kill what escaped the process group; idempotent
 verify()   { ...; }   # optional: print evidence, return 0 if the fault is happening
 check()    { ...; }   # optional: print why it cannot run here and return 1
 ```
 
-Prefer stock tools; write a C demo in `workloads/` only when no tool produces the behaviour, and say why in its header. `lib/scenario.sh` has helpers for saving/restoring sysctls and sysfs files, cgroup v2, netem on lo, counter deltas, PSI, and latency victims (cyclictest, netperf TCP_RR). Verify against rates in a sampling window, never since-boot totals, so leftovers from an earlier run cannot pass the check.
+Prefer stock tools; write a C demo in `workloads/` only when no tool produces the behaviour, and say why in its header. `lib/scenario.sh` has helpers for saving/restoring sysctls and sysfs files, cgroup v2, netem on lo, counter deltas, PSI, and latency victims (cyclictest, netperf TCP_RR). Verify against rates in a sampling window, never since-boot totals, so leftovers from an earlier run cannot pass the check. If setup prepares data before the fault starts, call `lab_ready` when it is running (and `lab_unready` in teardown) instead of relying on a long warmup. To compare a victim before and after, calibrate once and reuse the result (`lab-latprobe -l`): calibrating again under load hides the slowdown.
 
 ## Layout
 

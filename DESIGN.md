@@ -84,7 +84,7 @@ check()    { ... }   # optional: preconditions (e.g. a block device, several NUM
 2. List the `#@ changes` and ask for confirmation (`-y` skips it); run `make` if needed.
 3. Create `runs/<time>-<name>/` and write meta.json (symptom, root cause, start time, host). This is the answer key for evaluation.
 4. Start `setup()` in its own session and process group; its output goes to setup.log.
-5. Wait for the warmup, resolve `pid`, run `verify()`, record the result and print the `#@ observe` hints.
+5. If setup prepares data first (scratch files, filled caches), wait until it calls `lab_ready` (up to 15 minutes): preparation takes seconds on a fast disk and minutes on a slow one, so a fixed warmup cannot cover both. Then wait for the warmup, resolve `pid`, run `verify()`, record the result and print the `#@ observe` hints.
 6. Wait until the duration ends, setup exits early, or Ctrl-C; kill the process group, run `teardown()`, check for leftovers and record the end time. Any leftover marks the run as failed.
 
 The running scenario is recorded in `/run/linux-perf-lab/current`. `lab stop` and a second `lab run` both read it, so two scenarios never run on top of each other.
@@ -102,7 +102,7 @@ Each scenario comes with a "victim", so the symptom has a measurable p99 rather 
 | cpu-saturation ★ | `stress-ng --cpu 2×nproc` + cyclictest | Run queue longer than the CPU count, runqlat tail, cyclictest latency up | runnable tasks > nproc and CPU busy > 90% |
 | cgroup-throttle ★ | cgroup v2 `cpu.max=20000 100000` running `stress-ng --cpu 2` + cyclictest | Host CPU idle, but the process is throttled; cyclictest max ≈ 80ms | cpu.stat nr_throttled +10 in 3s while the host is > 50% idle |
 | cpu-pinned-contention | `stress-ng --cpu 8 --taskset 0`, cyclictest also pinned to CPU0 | One CPU at 100%, the rest idle; low overall utilisation but high latency | CPU0 busy > 90%, other CPUs > 60% idle |
-| syscall-storm ★ | `stress-ng --get nproc` (calls get* system calls in a loop) | Very high %sys; syscount shows huge numbers of get* calls from one process | system CPU > 40% |
+| syscall-storm ★ | `stress-ng --null nproc` (write() to /dev/null in a loop; `--get` was used first, but since stress-ng 0.17 its mix includes blocking calls) | Very high %sys; syscount shows huge numbers of write calls from one process | system CPU > 40% |
 | context-switch-storm | `stress-ng --switch nproc` (pipe ping-pong) | Hundreds of thousands of context switches/s; high voluntary switches in pidstat -w | context switches > 100k/s |
 | wakeup-storm | `stress-ng --hrtimers 2×nproc` (many high-resolution timers expiring) | Interrupt and wakeup storm; scheduling overhead and %sys up | interrupts > 20k/s (hrtimers expire in hard-IRQ context, so the HRTIMER softirq count does not grow) |
 | fork-storm | `stress-ng --exec nproc` (fork+exec storm; the exec stressor refuses to run as root, so it runs as nobody via setpriv) | High %sys, execsnoop floods, process count fluctuates | new processes > 1000/s |
@@ -113,20 +113,20 @@ Each scenario comes with a "victim", so the symptom has a measurable p99 rather 
 
 | Scenario | Injected with | Expected symptom / root cause to find | Verified by |
 | --- | --- | --- | --- |
-| memory-pressure ★ | `stress-ng --vm` holding 85% of MemAvailable (passed in bytes), plus a fio buffered reader of a 1G file | kswapd busy, page cache reclaimed constantly, reads keep going back to disk | pgscan > 10k in 3s |
+| memory-pressure ★ | `stress-ng --vm` holding 85% of MemAvailable between its workers (`--vm-bytes` is the total, in bytes), plus a fio buffered reader of a file of 30% of MemAvailable (at least 1G); ready once free memory is below 5% | kswapd busy, page cache reclaimed constantly, reads keep going back to disk | pgscan > 10k in 10s (kswapd reclaims in bursts seconds apart, so 3s windows can see nothing) |
 | memcg-reclaim | cgroup `memory.high=150M` running `stress-ng --vm 1 --vm-bytes 400M --vm-keep` | The host has plenty of memory, but the process is reclaimed and throttled constantly | memory.events high +10 in 3s while the host has > 500 MB available |
 | memory-leak | `lab-memleak --rate 20M`: mallocs at a fixed rate and never frees (stress-ng frees its memory, so it cannot produce slow growth) | RSS grows linearly; memleak points to one allocation stack | RSS +50 MB in 5s |
-| page-cache-thrash | cgroup `memory.max=128M` running `fio --ioengine=mmap --rw=randread --size=512M` | Many major faults, high read latency, cache evicted over and over | cgroup memory.stat pgmajfault +1000 in 3s and memory.events max growing (under MGLRU workingset_refault_file can stay at 0) |
-| thp-compaction | `defrag=always`; fio writes a file of about 55% of RAM and keeps reading it so page cache fills memory; `lab-thpalloc` keeps allocating with MADV_HUGEPAGE (stress-ng 0.13's `--vm-madvise hugepage` gets no huge pages in practice) | Fault latency p99 up about 5×, compact_stall growing | compact_stall +20 in 3s |
+| page-cache-thrash | cgroup `memory.max=128M`, prefilled by a sequential read, then `fio --ioengine=mmap --rw=randread --size=512M --invalidate=0` (by default fio drops the file's cache first) | Many major faults, high read latency, cache evicted over and over | cgroup memory.stat pgmajfault +1000 in 3s and memory.events max growing (under MGLRU workingset_refault_file can stay at 0) |
+| thp-compaction | `defrag=always`; fio writes a file of about MemAvailable (capped by free disk) and keeps reading it so page cache fills all free memory; `lab-thpalloc` keeps allocating with MADV_HUGEPAGE (stress-ng 0.13's `--vm-madvise hugepage` gets no huge pages in practice) | Fault latency p99 up about 5×, compact_stall growing | compact_stall +20 in 3s |
 | dentry-bloat | one bash loop per CPU running `[ -e <missing file> ]` (a builtin: no fork; stress-ng --dentry cleans up after itself and leaves no negative dentries) | "used" memory grows with no process owning it; dentry slab explodes | more than 1M negative dentries in dentry-state |
-| membw-noisy-neighbor | `stress-ng --stream` saturating memory bandwidth on the other CPUs; `lab-latprobe -m 64M` (memory-bound work) pinned to the remaining CPU as the victim | The victim's work time grows (not its wakeup time); high LLC misses | latprobe work p50 > 1.3× running alone |
+| membw-noisy-neighbor | `stress-ng --stream` saturating memory bandwidth on every CPU outside the victim's core (SMT siblings excluded, so the slowdown is memory, not a shared core); `lab-latprobe -m 64M` (memory-bound work) pinned to the last CPU, with the work calibrated once alone and reused under load | The victim's work time grows (not its wakeup time); high LLC misses | latprobe work p50 > 1.3× running alone |
 
 ### Disk and file system (5)
 
 | Scenario | Injected with | Expected symptom / root cause to find | Verified by |
 | --- | --- | --- | --- |
 | io-latency ★ | fio 4k random direct writes, iodepth 64 × 4 | High iostat await / aqu-sz, biolatency tail | disk %util > 80 (libaio waits do not count toward PSI io) |
-| fsync-storm | `fio --rw=randwrite --bs=4k --fdatasync=1 --numjobs=16` | High write latency, frequent journal commits; low throughput but high IOPS | whole-disk flush requests > 100/s (/proc/diskstats) |
+| fsync-storm | `fio --rw=randwrite --bs=4k --fdatasync=1 --numjobs=16` | High write latency, frequent journal commits; low throughput but high IOPS | whole-disk flush requests > 100/s (/proc/diskstats); on disks with a write-through cache (EBS), which receive no flushes, write requests > 500/s |
 | dirty-writeback-stall | `vm.dirty_bytes=8M` with dd doing heavy buffered writes; a single-job fio fdatasync as the victim | Writers blocked in balance_dirty_pages, fsync spikes in the victim | writeback:balance_dirty_pages tracepoint > 100 hits in 3s (on a fast disk each pause is short, so stack sampling rarely catches it) |
 | cgroup-io-throttle | cgroup `io.max wbps=1M` running sequential dd writes | The process writes very slowly, but the disk is idle | cgroup writes between 300 KB/s and 2 MB/s while the disk is > 50% idle (needs a real block device; skipped otherwise) |
 | fd-leak | `ulimit -n 1024`, `lab-fdleak` opens and never closes (stress-ng --open closes in a loop, which is not a leak) | The application reports EMFILE / Too many open files | more than 1000 entries in /proc/<pid>/fd |
@@ -181,7 +181,7 @@ Rule: use a stock tool whenever there is one; write a small C demo only where th
 
 | Tool | Used for | Used by |
 | --- | --- | --- |
-| stress-ng | CPU, scheduling and memory load: `--cpu` `--get` `--switch` `--hrtimers` `--exec` `--vm` `--stream`. Note: `--vm-bytes N%` is a percentage of *free* memory, not of available memory | most CPU and memory scenarios, membw-noisy-neighbor |
+| stress-ng | CPU, scheduling and memory load: `--cpu` `--null` `--switch` `--hrtimers` `--exec` `--vm` `--stream`. Notes: `--vm-bytes` is the total across all vm workers, and `N%` means a percentage of *free* memory, not of available memory; stressors change between versions (0.13 on the arm64 VM, 0.20 on x86), so each is checked on both | most CPU and memory scenarios, membw-noisy-neighbor |
 | fio | Disk load and IO latency percentiles: direct random writes, fdatasync, mmap random reads | io-latency, fsync-storm, page-cache-thrash, memory-pressure, thp-compaction |
 | dd | The simplest sequential buffered / direct writes | dirty-writeback-stall, cgroup-io-throttle |
 | bash builtin `[ -e ]` | One stat() per call without forking, to create huge numbers of negative dentries | dentry-bloat |
@@ -202,7 +202,7 @@ All demos share `workloads/common.h` (timing, sampled percentiles, size parsing,
 
 | Demo | What it does | Why stock tools fall short | Used by |
 | --- | --- | --- | --- |
-| lab-latprobe | Wakes on a timer, does a fixed amount of CPU or memory work, prints wake / work / total p50, p99 and max every second | cyclictest measures only wakeup latency, not "the same work takes longer" (preemption, frequency scaling, cache misses) | membw-noisy-neighbor, cpufreq-tail |
+| lab-latprobe | Wakes on a timer, does a fixed amount of CPU or memory work, prints wake / work / total p50, p99 and max every second. Calibrates the work at start and prints the loop count; `-l` reuses a count, so a run under load does the same work as the baseline | cyclictest measures only wakeup latency, not "the same work takes longer" (preemption, frequency scaling, cache misses) | membw-noisy-neighbor, cpufreq-tail |
 | lab-falseshare | One counter per thread; `--pad` sets whether each counter gets its own cache line | Needs a control that is "the same program, only the memory layout differs" | false-sharing scenario and experiment |
 | lab-lockconvoy | Threads contend for one mutex and sleep while holding it; reports lock wait time | stress-ng --mutex does not sleep with the lock held, so it shows high CPU rather than a lock convoy | lock-contention |
 | lab-memleak | mallocs and touches memory at a fixed rate, never frees | stress-ng's memory stressors free memory, so they cannot produce slow linear RSS growth | memory-leak |
@@ -226,7 +226,7 @@ Scenarios should run only in a disposable Linux VM or privileged container: they
 - tc only touches lo's root qdisc, and teardown deletes it. If lo already has a non-default qdisc, the scenario refuses to run rather than overwrite someone else's setup.
 - iptables rules carry a `lab-` comment, are inserted and deleted explicitly, and their delete loops are bounded.
 - `lab run` traps EXIT / INT / TERM so teardown runs on every exit path; `lab stop` from another terminal is the fallback.
-- After teardown, `lab` checks for leftovers: saved originals not restored, `lab-*` cgroups, netem on lo, iptables rules tagged `lab-`, stray demo processes, scratch files. Any leftover fails the run.
+- After teardown, `lab` checks for leftovers: saved originals not restored, `lab-*` cgroups, netem on lo, iptables rules tagged `lab-`, scratch files, and stray processes: programs from `bin/`, `fio --name=lab-*`, and anything using the scratch directory. Any leftover fails the run, and stray processes are then killed so they cannot disturb the next run. (fio moves its job processes into a new session, so the process group kill misses them; one such fio once kept writing for 45 minutes and made a later scenario fail.)
 - Resource limits: memory-pressure holds at most 85% of MemAvailable; memory-leak stops at 50% of MemTotal; dentry-bloat creates 1M names per CPU; thp-compaction writes a scratch file about the size of MemAvailable (capped at free disk space minus 1 GiB); other disk scenarios write at most a few GiB.
 
 ### Environments
@@ -253,9 +253,25 @@ perfdiag runs a scenario as `bash -c 'source <temp file>; setup'`, so the script
 
 The work proceeds in four stages. As of 2026-12-09, stages 1 and 2 are done and stage 3 is nearly done.
 
-- **Stages 1 and 2**: the `lab` command, `lib/scenario.sh`, 10 C demos and all 31 scenarios are written. On the test VM (Ubuntu 22.04, kernel 6.8, arm64, 4 vCPU, 3.8 GB), a full `lab verify` passes 31 of 31 with no leftovers.
-- **Stage 3**: all 6 experiments are written. false-sharing, syscall-vdso, thp and pagecache-reclaim have data from the VM, written up in their READMEs with the CSVs in `results/`. numa and cpufreq-tail are skipped on the VM (single NUMA node, no writable cpufreq) and need bare metal.
-- **x86**: the syscall-vdso and false-sharing experiments also have results from an AWS Xeon (Skylake-SP). The scenarios have not run on x86 yet: the only x86 host available serves live traffic and has 412 MB of RAM.
+- **Stages 1 and 2**: the `lab` command, `lib/scenario.sh`, 10 C demos and all 31 scenarios are written. A full `lab verify` passes 31 of 31 with no leftovers on both test hosts: an arm64 VM (VirtualBox on Apple silicon, Ubuntu 22.04, kernel 6.8, 4 vCPU, 3.8 GB) and an x86-64 AWS EC2 c5a.xlarge (AMD EPYC 7R32, Ubuntu 26.04, kernel 7.0, 4 vCPU, 7.6 GB, EBS disk). Margins are thin on x86 for fork-storm, softirq-hotspot and membw-noisy-neighbor (within 20% of the threshold); README lists the measured values.
+- **Stage 3**: all 6 experiments are written. false-sharing, syscall-vdso, thp and pagecache-reclaim have data from three CPUs: Apple silicon (VM), Intel Skylake-SP (AWS Lightsail; syscall-vdso and false-sharing only) and AMD Zen 2 (AWS EC2), written up in their READMEs with the CSVs in `results/`. numa and cpufreq-tail need bare metal: every host so far had one NUMA node and no writable cpufreq.
+
+### What the second platform found
+
+The first x86 run failed 6 of 31 scenarios that all passed on the arm64 VM, and found one bug that affected both. None of them showed up on a single machine, which is the main argument for verifying on at least two different hosts.
+
+| Problem | Why the first host hid it | Fix |
+| --- | --- | --- |
+| lab-latprobe recalibrated its work at every start, so a run started under load did less work and hid the slowdown | on the VM, calibration happened to finish before the neighbour ramped up | calibrate once, reuse with `-l` (also needed by cpufreq-tail) |
+| A fixed warmup is too short when setup writes gigabytes first | fast host-cached virtual disk | `lab_ready` / `lab_unready` |
+| `stress-ng --vm-bytes` is the total across workers; the scenario halved it again | the small VM ran out of memory anyway | pass the total |
+| Reclaim comes in bursts several seconds apart | constant reclaim on the small VM | 10 s window |
+| fio drops the file's page cache before a job (`invalidate=1`) | fast disk refilled the cache within seconds | `--invalidate=0` |
+| EBS has a write-through cache, so the kernel sends no flushes | local disk with a volatile cache | count small sync writes instead |
+| stress-ng 0.20's `--get` includes blocking calls | stress-ng 0.13 on the VM | `--null` |
+| fio jobs escape the process group kill; one kept writing after its scenario ended | its extra writes did not trip any check on the VM | kill it in teardown; `lab` looks for stray processes |
+| `lab setup` did not install libc headers | already installed on the VM | `libc6-dev` / `glibc-devel` |
+| `sudo -E` is refused by sudo-rs (Ubuntu 25.10 and later) | classic sudo on Ubuntu 22.04 | `sudo env LAB_ROOT=...` |
 
 ```
 [1 Skeleton & migration] ──▶ [2 More scenarios] ──▶ [3 Experiments]      ──▶ [4 Evaluation & content]
