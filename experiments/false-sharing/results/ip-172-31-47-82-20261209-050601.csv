@@ -1,0 +1,19 @@
+# experiment: false-sharing
+# date: 2026-12-09T05:06:01+00:00
+# kernel: 7.0.0-1021-aws x86_64
+# cpu: AMD EPYC 7R32 x 4
+# virtualization: amazon
+# memory: 7.6 GiB
+# thp: always [madvise] never
+# governor: n/a
+# repeat: 5
+threads,pad_bytes,mops_median,mops_min,mops_max,vs_pad128
+1,0,414.5,407.8,2238.0,1.01x
+1,64,2290.5,412.1,3252.0,5.57x
+1,128,411.2,408.1,3250.0,1.00x
+2,0,279.2,278.6,280.4,0.23x
+2,64,2205.8,826.8,3962.4,1.81x
+2,128,1216.4,815.5,2335.5,1.00x
+4,0,278.7,278.0,279.6,0.06x
+4,64,3046.5,2392.5,3464.9,0.67x
+4,128,4523.2,4339.7,4725.9,1.00x

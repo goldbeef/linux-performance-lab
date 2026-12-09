@@ -1,0 +1,16 @@
+# experiment: thp
+# date: 2026-12-09T05:07:31+00:00
+# kernel: 7.0.0-1021-aws x86_64
+# cpu: AMD EPYC 7R32 x 4
+# virtualization: amazon
+# memory: 7.6 GiB
+# thp: always [madvise] never
+# governor: n/a
+# repeat: 5
+size,pages,ns_per_access_median,ns_min,ns_max,first_touch_ms_median,huge_pct
+64M,4k,114.8,113.6,115.0,28.2,0
+64M,huge,98.5,98.4,99.4,4.5,100
+256M,4k,125.5,125.3,125.9,110.7,0
+256M,huge,105.2,105.2,105.9,17.7,100
+1G,4k,134.2,133.3,134.4,437.1,0
+1G,huge,107.5,107.4,107.7,69.4,100

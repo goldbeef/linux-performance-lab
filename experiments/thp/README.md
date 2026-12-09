@@ -34,3 +34,18 @@ Median of 5 runs ([CSV](results/ubuntu2204-20261209-012754.csv)).
 ### x86-64: AWS, Skylake-SP (no data)
 
 The experiment ran on an AWS Lightsail instance (Xeon 8175M, 2 vCPU, 412 MB) but got no huge pages at all (`huge_pct` 0 in every run), so its numbers are not a THP comparison and are not kept. The host has `transparent_hugepage/defrag=never`, and its free memory had no 2 MiB blocks left (largest free block 512 KiB in `/proc/buddyinfo`); even with `defrag=madvise` the faults fell back to 4 KiB pages (`thp_fault_fallback` grew, `thp_fault_alloc` stayed 0). `run.sh` now prints a warning and marks the row when fewer than half of the buffer's pages are huge.
+
+### x86-64: AWS, AMD Zen 2
+
+AWS EC2 c5a.xlarge: AMD EPYC 7R32 (Zen 2), 4 vCPU = 2 cores × 2 SMT threads, 7.6 GB, Ubuntu 26.04, kernel 7.0.0-1021-aws, 2026-12-09. Idle apart from the experiment. THP `enabled=madvise`, `defrag=madvise`.
+
+| buffer | ns per random load, 4k | huge | saving | first touch ms, 4k | huge | huge_pct |
+| --- | --- | --- | --- | --- | --- | --- |
+| 64M | 114.8 | 98.5 | 14% | 28.2 | 4.5 | 100 |
+| 256M | 125.5 | 105.2 | 16% | 110.7 | 17.7 | 100 |
+| 1G | 134.2 | 107.5 | 20% | 437.1 | 69.4 | 100 |
+
+Median of 5 runs ([CSV](results/ip-172-31-47-82-20261209-050731.csv)).
+
+- Same picture as on Apple silicon: huge pages save 14–20% per random load, more as the buffer grows (more TLB misses to save), and fault the buffer in 6× faster.
+- Faulting is much slower here than on the Apple-silicon VM for 4k pages (437 vs 120 ms for 1 GiB), so on this host the fault-time saving is worth more in absolute terms.

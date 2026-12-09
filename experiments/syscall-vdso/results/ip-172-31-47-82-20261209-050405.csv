@@ -1,0 +1,18 @@
+# experiment: syscall-vdso
+# clocksource: tsc
+# date: 2026-12-09T05:04:05+00:00
+# kernel: 7.0.0-1021-aws x86_64
+# cpu: AMD EPYC 7R32 x 4
+# virtualization: amazon
+# memory: 7.6 GiB
+# thp: always [madvise] never
+# governor: n/a
+# repeat: 5
+op,ns_median,ns_min,ns_max
+empty loop,1.4,1.4,1.4
+clock_gettime vDSO,27.1,27.0,27.1
+gettimeofday vDSO,26.9,26.9,27.1
+clock_gettime syscall,276.3,276.3,276.4
+getppid syscall,158.2,158.2,159.7
+read 1B /dev/zero,333.8,333.3,335.9
+write 1B /dev/null,306.8,306.2,307.5

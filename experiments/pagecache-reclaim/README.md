@@ -31,3 +31,17 @@ Median of 5 runs of 200 rounds ([CSV](results/ubuntu2204-20261209-012908.csv)).
 - The tail barely moves (p99 14.9 → 15.8 ms): clean page cache is cheap to drop, so reclaim adds a steady cost rather than stalls. Dirty pages, swap-backed memory or a slow disk behind the cache would change that; the `dirty-writeback-stall` and `memory-pressure` scenarios show those cases.
 - Part of the slowdown is CPU contention with the reader in the same small VM, not reclaim alone. Pinning the reader and the probe to different CPUs would separate the two.
 
+### x86-64: AWS, AMD Zen 2
+
+AWS EC2 c5a.xlarge: AMD EPYC 7R32 (Zen 2), 4 vCPU = 2 cores × 2 SMT threads, 7.6 GB, Ubuntu 26.04, kernel 7.0.0-1021-aws, 2026-12-09. Idle apart from the experiment.
+
+| condition | p50 ms per 64 MiB | p99 ms | pages scanned by direct reclaim per run |
+| --- | --- | --- | --- |
+| idle cgroup | 33.8 | 34.7 | 0 |
+| page cache full (reader running) | 34.1 | 35.4 | 221,580 |
+
+Median of 5 runs of 200 rounds ([CSV](results/ip-172-31-47-82-20261209-050917.csv)).
+
+- **No measurable slowdown** (+1% at p50, +2% at p99), although every run reclaims about 220 k pages directly.
+- Reclaiming clean page cache is cheap next to faulting and zeroing the new pages (33.8 ms per 64 MiB, ~2 µs per page).
+- So the 42% measured on the Apple-silicon VM is not explained by reclaim alone. That VM also has 4 vCPUs, but they and the reader's disk IO share one laptop with the host OS; contention there is the likelier cause. Not verified: pinning the reader and the probe to separate CPUs on the VM would tell.
