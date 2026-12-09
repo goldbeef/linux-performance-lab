@@ -1,0 +1,18 @@
+# experiment: syscall-vdso
+# clocksource: tsc
+# date: 2026-12-09T03:34:41+00:00
+# kernel: 7.0.0-1018-aws x86_64
+# cpu: Intel(R) Xeon(R) Platinum 8175M CPU @ 2.50GHz x 2
+# virtualization: amazon
+# memory: 0.4 GiB
+# thp: always madvise [never]
+# governor: n/a
+# repeat: 5
+op,ns_median,ns_min,ns_max
+empty loop,1.5,1.5,1.5
+clock_gettime vDSO,23.2,23.2,23.4
+gettimeofday vDSO,24.4,24.3,24.7
+clock_gettime syscall,507.5,505.2,512.3
+getppid syscall,431.7,429.8,439.5
+read 1B /dev/zero,525.9,520.4,526.5
+write 1B /dev/null,499.7,498.2,501.4

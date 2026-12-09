@@ -38,3 +38,21 @@ Median of 5 samples, each the best of 5 runs ([CSV](results/ubuntu2204-20261209-
 - The vDSO makes `clock_gettime` about 11× cheaper (15 vs 165 ns). The vDSO time itself is mostly reading the virtual counter, which is slow under virtualization; on bare metal it is typically a few ns.
 - A 1-byte `read`/`write` costs only ~30 ns more than `getppid`: for small I/O the transition, not the work, is the cost. That is the case for batching (`readv`, larger buffers, `io_uring`) and the reason syscall-storm in the scenarios shows up as %sys rather than as I/O.
 
+### x86-64: AWS, Skylake-SP
+
+AWS Lightsail instance, Intel Xeon Platinum 8175M (Skylake-SP) @ 2.5 GHz, 2 vCPU under KVM, 412 MB, Ubuntu 24.04, kernel 7.0.0-1018-aws, 2026-12-09. The machine was serving light network traffic during the runs. Clocksource `tsc`. Meltdown mitigation is PTI (page-table isolation), Spectre v2 uses retpolines.
+
+| op | ns per call | VM on Apple silicon (above) |
+| --- | --- | --- |
+| empty loop | 1.5 | 0.8 |
+| clock_gettime vDSO | 23.2 | 15.2 |
+| gettimeofday vDSO | 24.4 | 15.6 |
+| clock_gettime syscall | 507.5 | 165.4 |
+| getppid syscall | 431.7 | 135.4 |
+| read 1B /dev/zero | 525.9 | 170.7 |
+| write 1B /dev/null | 499.7 | 163.2 |
+
+Median of 5 samples ([CSV](results/ip-172-26-0-172-20261209-033441.csv)). `perf bench syscall basic`: 428 ns/op.
+
+- Entering the kernel costs about 430 ns here, more than 3× the Apple-silicon VM. Most of it is the mitigations for this CPU generation: with PTI every kernel entry and exit switches page tables (CR3), and retpolines slow every indirect call inside the kernel. The 2.5 GHz clock accounts for only a small part.
+- The vDSO avoids all of that: `clock_gettime` is 22× cheaper through the vDSO (23 vs 508 ns). On older CPUs that need PTI, cutting system calls pays off even more than on new ones.

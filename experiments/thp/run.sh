@@ -19,6 +19,11 @@ for size in $SIZES; do
     t=$(measure "$REPEAT" touch)
     h=$("$B" -s "$size" -$mode -a 1000 | kv huge_pct)
     echo "  $size $name -> ns $r, touch_ms $t, huge $h%" >&2
+    if [ $mode = H ] && [ "${h%.*}" -lt 50 ]; then
+      echo "  WARNING: only $h% of the buffer got huge pages, so the 'huge' row is not a huge-page measurement." >&2
+      echo "  Check /sys/kernel/mm/transparent_hugepage/defrag (never = no compaction) and free 2 MiB blocks in /proc/buddyinfo." >&2
+      h="$h (too few huge pages)"
+    fi
     row "$size,$name,$r,${t%%,*},$h"
   done
 done

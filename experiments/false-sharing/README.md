@@ -36,3 +36,17 @@ Mops/s, median of 5 runs of 2 s ([CSV](results/ubuntu2204-20261209-013004.csv)).
 - With separate lines, throughput scales: 4 threads at 128-byte spacing do 2.5× one thread, 4× the shared layout.
 - 64 bytes per counter is not quite enough at 4 threads (0.83× of 128, and a wide min-max spread). Neighbouring lines still interfere, most likely through adjacent-line prefetch, which is why some libraries pad to 128 bytes rather than 64 (Folly's `hardware_destructive_interference_size` is 128 on x86-64).
 
+### x86-64: AWS, Skylake-SP
+
+AWS Lightsail instance, Intel Xeon Platinum 8175M (Skylake-SP) @ 2.5 GHz, 2 vCPU under KVM, 412 MB, Ubuntu 24.04, kernel 7.0.0-1018-aws, 2026-12-09. The machine was serving light network traffic during the runs.
+
+| threads | pad 0 (shared line) | pad 64 | pad 128 | pad 0 vs pad 128 |
+| --- | --- | --- | --- | --- |
+| 1 | 554 | 560 | 562 | 0.99× |
+| 2 | 165 | 1057 | 1046 | 0.16× |
+
+Mops/s, median of 5 runs of 2 s ([CSV](results/ip-172-26-0-172-20261209-033750.csv)).
+
+- With two threads on one cache line the slowdown is 6.3×, worse than on the Apple-silicon VM (2.4× at 2 threads): two threads together do 3.4× *less* work than one thread alone.
+- Here 64-byte padding is enough: pad 64 and pad 128 are equal, unlike the 4-thread result above.
+- Only 2 vCPUs, so the 4-thread case could not be measured. They are hyperthreads or separate cores depending on how the hypervisor schedules them, which is not visible from inside the guest.

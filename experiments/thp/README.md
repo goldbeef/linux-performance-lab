@@ -31,3 +31,6 @@ Median of 5 runs ([CSV](results/ubuntu2204-20261209-012754.csv)).
 - Faulting the buffer in is 6–7× faster: one fault maps 2 MiB instead of 4 KiB, 512 times fewer faults.
 - The flip side is in the `thp-compaction` scenario: when no free 2 MiB block exists, `defrag=always` makes these same faults stall in compaction.
 
+### x86-64: AWS, Skylake-SP (no data)
+
+The experiment ran on an AWS Lightsail instance (Xeon 8175M, 2 vCPU, 412 MB) but got no huge pages at all (`huge_pct` 0 in every run), so its numbers are not a THP comparison and are not kept. The host has `transparent_hugepage/defrag=never`, and its free memory had no 2 MiB blocks left (largest free block 512 KiB in `/proc/buddyinfo`); even with `defrag=madvise` the faults fell back to 4 KiB pages (`thp_fault_fallback` grew, `thp_fault_alloc` stayed 0). `run.sh` now prints a warning and marks the row when fewer than half of the buffer's pages are huge.
