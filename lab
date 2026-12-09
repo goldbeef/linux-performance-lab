@@ -3,7 +3,9 @@
 #
 #   lab list [-c CATEGORY] [-t TAG]     list fault scenarios
 #   lab info NAME                       symptom, root cause, what to observe
-#   sudo lab run NAME [-d SEC] [-y] [-q] inject a fault until SEC elapse or Ctrl-C
+#   sudo lab run NAME [-d SEC] [-y] [-q] [-r]  inject a fault until SEC elapse or Ctrl-C;
+#                                       -r records metrics every second (metrics.csv)
+#   lab plot [RUN_DIR | NAME]           chart a recorded run (needs gnuplot)
 #   sudo lab verify [NAME...] [-d SEC]  self-test: does each fault really happen?
 #   sudo lab stop                       stop the running scenario and clean up
 #   lab check                           what this host supports
@@ -130,7 +132,10 @@ leftovers() {
   true
 }
 
-SETUP_PID="" RUN_FILE="" RUN_DIR="" TAIL_PID="" FINISHED=0 VERIFY_RESULT=none START_TS=""
+SETUP_PID="" RUN_FILE="" RUN_DIR="" TAIL_PID="" FINISHED=0 VERIFY_RESULT=none START_TS="" RECORD_PID=""
+RECORD_PAD=${RECORD_PAD:-10}   # seconds recorded before setup and after teardown
+
+phase() { [ -z "$RECORD_PID" ] || echo "$1" > "$RUN_DIR/.phase"; }
 
 finish() {
   [ "$FINISHED" = 0 ] || return 0
@@ -143,6 +148,7 @@ finish() {
     for i in $(seq 30); do kill -0 -- "-$SETUP_PID" 2>/dev/null || break; sleep 0.1; done
     kill -KILL -- "-$SETUP_PID" 2>/dev/null
   fi
+  phase teardown
   echo "[lab] teardown" >> "$RUN_DIR/setup.log"
   timeout 120 bash -c 'source "$1"; teardown' lab "$RUN_FILE" >> "$RUN_DIR/setup.log" 2>&1 ||
     echo "lab: teardown failed, see $RUN_DIR/setup.log" >&2
@@ -157,6 +163,18 @@ finish() {
     if [ -n "$pids" ]; then
       kill -TERM $pids 2>/dev/null; sleep 1; kill -KILL $pids 2>/dev/null
       echo "lab: killed stray processes: $pids" >&2
+    fi
+  fi
+  if [ -n "$RECORD_PID" ]; then
+    phase after
+    echo "  [lab] recording ${RECORD_PAD}s after teardown"
+    sleep "$RECORD_PAD"
+    kill -TERM -- "-$RECORD_PID" 2>/dev/null
+    RECORD_PID=""
+    rm -f "$RUN_DIR/.phase"
+    echo "  [lab] metrics: $RUN_DIR/metrics.csv ($(($(wc -l < "$RUN_DIR/metrics.csv") - 1)) seconds)"
+    if command -v gnuplot >/dev/null; then
+      "$LAB_ROOT/lib/plot.sh" "$RUN_DIR" >/dev/null 2>&1 && echo "  [lab] chart: $RUN_DIR/metrics.png"
     fi
   fi
   write_meta "$(date -Is)"
@@ -184,9 +202,9 @@ write_meta() {
   } > "$RUN_DIR/meta.json"
 }
 
-# run_one NAME MODE DURATION YES QUIET  (MODE: run | verify)
+# run_one NAME MODE DURATION YES QUIET [RECORD]  (MODE: run | verify)
 run_one() {
-  local name=$1 mode=$2 dur=$3 yes=$4 quiet=$5
+  local name=$1 mode=$2 dur=$3 yes=$4 quiet=$5 record=${6:-0}
   local f reason warmup pidpat t0 rc
   f=$(scen_file "$name")
   if ! reason=$(preflight "$f"); then
@@ -206,7 +224,7 @@ run_one() {
   fi
   build
 
-  RUN_FILE=$f FINISHED=0 VERIFY_RESULT=none SCEN_PID="" TAIL_PID=""
+  RUN_FILE=$f FINISHED=0 VERIFY_RESULT=none SCEN_PID="" TAIL_PID="" RECORD_PID=""
   START_TS=$(date -Is)
   RUN_DIR=$LAB_ROOT/runs/$(date +%Y%m%d-%H%M%S)-$name
   mkdir -p "$RUN_DIR"
@@ -215,7 +233,17 @@ run_one() {
 
   # setsid: setup gets its own session and process group (pgid == pid), so
   # Ctrl-C reaches only us and we can kill everything setup started at once.
-  rm -f "$LAB_STATE/ready"
+  if [ "$record" = 1 ]; then
+    echo baseline > "$RUN_DIR/.phase"
+    setsid "$LAB_ROOT/lib/recorder.sh" "$RUN_DIR" < /dev/null > "$RUN_DIR/recorder.log" 2>&1 &
+    RECORD_PID=$!
+    echo "  [lab] recording a ${RECORD_PAD}s baseline before injecting"
+    sleep "$RECORD_PAD"
+  fi
+  local ready; ready=$(hdr "$f" ready)
+  export READY_FILE=$LAB_STATE/ready
+  mkdir -p "$LAB_STATE"; rm -f "$READY_FILE"
+  if [ -n "$ready" ]; then phase prepare; else phase fault; fi
   setsid bash -c 'source "$1"; setup' lab "$f" > "$RUN_DIR/setup.log" 2>&1 < /dev/null &
   SETUP_PID=$!
   echo "$name $SETUP_PID $$ $RUN_DIR" > "$RUN_STATE/current"
@@ -224,17 +252,19 @@ run_one() {
   echo "$(bold "$name"): $(hdr "$f" description)"
   [ "$quiet" = 1 ] || { tail -n +1 -f "$RUN_DIR/setup.log" 2>/dev/null | sed -u 's/^/  | /' & TAIL_PID=$!; }
 
-  # Scenarios that prepare data first (write files, fill caches) call lab_ready
-  # when the fault is really running; how long that takes depends on the disk.
-  if grep -q '^[^#]*lab_ready' "$f"; then
-    echo "  [lab] waiting for setup to finish preparing (up to 15 min)"
+  # Scenarios that prepare data first (write files, fill caches) declare
+  # "# ready: SECONDS" and call lab_ready when the fault is really running; how
+  # long that takes depends on the disk.
+  if [ -n "$ready" ]; then
+    echo "  [lab] waiting for setup to finish preparing (up to ${ready}s)"
     t0=$SECONDS
-    while [ ! -e "$LAB_STATE/ready" ] && [ $((SECONDS - t0)) -lt 900 ]; do
+    while [ ! -e "$READY_FILE" ] && [ $((SECONDS - t0)) -lt "$ready" ]; do
       kill -0 "$SETUP_PID" 2>/dev/null || break
       sleep 1
     done
-    [ -e "$LAB_STATE/ready" ] && echo "  [lab] setup ready after $((SECONDS - t0))s" ||
+    [ -e "$READY_FILE" ] && echo "  [lab] setup ready after $((SECONDS - t0))s" ||
       echo "lab: setup did not signal ready" >&2
+    phase fault
   fi
   warmup=$(hdr "$f" warmup); warmup=${warmup:-3}
   t0=$SECONDS
@@ -272,11 +302,11 @@ run_one() {
 }
 
 cmd_run() {
-  [ $# -ge 1 ] || die "usage: lab run NAME [-d SECONDS] [-y] [-q]"
+  [ $# -ge 1 ] || die "usage: lab run NAME [-d SECONDS] [-y] [-q] [-r]"
   local name=$1; shift
-  local dur=300 yes=0 quiet=0
-  while getopts "d:yq" o; do case $o in d) dur=$OPTARG ;; y) yes=1 ;; q) quiet=1 ;; *) exit 2 ;; esac; done
-  run_one "$name" run "$dur" "$yes" "$quiet"
+  local dur=300 yes=0 quiet=0 record=0
+  while getopts "d:yqr" o; do case $o in d) dur=$OPTARG ;; y) yes=1 ;; q) quiet=1 ;; r) record=1 ;; *) exit 2 ;; esac; done
+  run_one "$name" run "$dur" "$yes" "$quiet" "$record"
 }
 
 # settle: wait (max 30s) until the previous scenario's load has drained.
@@ -361,9 +391,11 @@ cmd_setup() {
     apt-get install -y -q stress-ng fio iperf3 netperf rt-tests sysstat gcc libc6-dev make iproute2 iptables numactl \
       conntrack rsync
     apt-get install -y -q "linux-tools-$(uname -r)" bpftrace || echo "lab: perf/bpftrace not installed (optional)"
+    apt-get install -y -q gnuplot-nox || echo "lab: gnuplot not installed (optional, for lab plot)"
   elif command -v dnf >/dev/null; then
     dnf install -y stress-ng fio iperf3 netperf rt-tests sysstat gcc glibc-devel make iproute iptables numactl \
       conntrack-tools perf bpftrace || echo "lab: some packages failed (netperf may need EPEL)"
+    dnf install -y gnuplot || echo "lab: gnuplot not installed (optional, for lab plot)"
   else
     die "unsupported package manager; install by hand: stress-ng fio iperf3 netperf rt-tests gcc make"
   fi
@@ -391,13 +423,24 @@ cmd_exp() {
   esac
 }
 
-usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+# lab plot [RUN_DIR | NAME]: chart a recorded run; NAME picks its latest recorded run.
+cmd_plot() {
+  local d=${1:-}
+  if [ -z "$d" ] || [ ! -d "$d" ]; then
+    d=$(ls -d "$LAB_ROOT"/runs/*${d:+-$d} 2>/dev/null | while read -r r; do [ -s "$r/metrics.csv" ] && echo "$r"; done | tail -1)
+    [ -n "$d" ] || die "no recorded run${1:+ of $1} (record one with: sudo lab run NAME -r)"
+  fi
+  "$LAB_ROOT/lib/plot.sh" "$d"
+}
+
+usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 cmd=${1:-}; shift || true
 case $cmd in
   list) cmd_list "$@" ;;
   info) cmd_info "$@" ;;
   run) cmd_run "$@" ;;
+  plot) cmd_plot "$@" ;;
   verify) cmd_verify "$@" ;;
   stop) cmd_stop ;;
   check) cmd_check ;;
