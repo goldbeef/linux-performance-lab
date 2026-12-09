@@ -143,7 +143,7 @@ Scenario headers use the same `# key: value` format as [perfdiag](../ai-performa
 
 ```bash
 export LAB_ROOT=$HOME/linux-performance-lab
-sudo -E perfdiag eval -scenarios $LAB_ROOT/scenarios -yes -o eval-lab
+sudo env LAB_ROOT=$LAB_ROOT perfdiag eval -scenarios $LAB_ROOT/scenarios -yes -o eval-lab
 ```
 
 Every scenario has `symptom`, `root_cause`, `expect` keywords and, where it makes sense, a `pid` pattern for `{pid}`.
@@ -153,7 +153,7 @@ Every scenario has `symptom`, `root_cause`, `expect` keywords and, where it make
 - Run only on a machine you can rebuild. `lab run` refuses to run on non-Linux or without root.
 - Saved originals live in `/var/tmp/linux-perf-lab/orig*` until restored, so `teardown()` works even when it runs in another process (as under perfdiag).
 - Network scenarios only touch `lo`. A netem qdisc is never put over an existing non-default qdisc. `conntrack-full` tracks loopback traffic only, so a full table cannot cut off SSH. `ephemeral-port-exhaustion` narrows the port range for the whole host while it runs.
-- Memory scenarios size themselves from MemAvailable and cap growth (the leak stops at 50% of RAM). Disk scenarios write at most ~55% of RAM in scratch files under `/var/tmp/linux-perf-lab/data`.
+- Memory scenarios size themselves from MemAvailable and cap growth (the leak stops at 50% of RAM). Scratch files go under `/var/tmp/linux-perf-lab/data`; the largest, thp-compaction's, is about the size of MemAvailable, capped at free disk space minus 1 GiB.
 - If something is left behind, `lab verify` reports it, and `sudo lab stop` or re-running the scenario's teardown cleans up.
 
 ## Writing a scenario

@@ -6,7 +6,12 @@
  *   work  - how long the fixed work took (preemption, frequency, cache misses)
  *   total - wake + work: what a request would see
  *
- *   lab-latprobe [-i interval_us] [-w work_us] [-t threads] [-d seconds] [-m size]
+ *   lab-latprobe [-i interval_us] [-w work_us | -l loops] [-t threads] [-d seconds] [-m size]
+ *
+ * The work is calibrated at start so that it takes work_us on this machine as
+ * it is now, and the header line prints the resulting loop count. To compare
+ * two conditions, calibrate once (the baseline run) and pass that count with
+ * -l to later runs: calibrating again under load would absorb the slowdown.
  *
  * -m SIZE makes the work memory-bound: it reads cache lines scattered over a
  * SIZE buffer (bigger than the LLC) instead of spinning in registers, so it
@@ -80,15 +85,16 @@ static void *worker(void *arg) {
 int main(int argc, char **argv) {
   int threads = 1, duration = 0, c;
   uint64_t memsize = 0;
-  while ((c = getopt(argc, argv, "i:w:t:d:m:h")) != -1) {
+  while ((c = getopt(argc, argv, "i:w:l:t:d:m:h")) != -1) {
     switch (c) {
     case 'i': interval_us = strtoull(optarg, 0, 10); break;
     case 'w': work_us = strtoull(optarg, 0, 10); break;
+    case 'l': loops = strtoull(optarg, 0, 10); break;
     case 't': threads = atoi(optarg); break;
     case 'd': duration = atoi(optarg); break;
     case 'm': memsize = parse_size(optarg); break;
     default:
-      fprintf(stderr, "usage: %s [-i interval_us=1000] [-w work_us=100] [-t threads=1] [-d seconds] [-m size]\n", argv[0]);
+      fprintf(stderr, "usage: %s [-i interval_us=1000] [-w work_us=100 | -l loops] [-t threads=1] [-d seconds] [-m size]\n", argv[0]);
       return 2;
     }
   }
@@ -99,13 +105,14 @@ int main(int argc, char **argv) {
     if (!membuf) die("out of memory");
     memset((char *)membuf, 1, memsize);
   }
-  loops = calibrate_work(work_us * 1000);
+  if (!loops) loops = calibrate_work(work_us * 1000);
   size_t cap = (size_t)threads * (1000000 / (interval_us ? interval_us : 1) + 16) * 2;
   samples_init(&wake_s, cap);
   samples_init(&work_s, cap);
   samples_init(&total_s, cap);
-  printf("latprobe: pid %d, %d thread(s), every %luus do %luus of %s work\n", getpid(), threads,
-         (unsigned long)interval_us, (unsigned long)work_us, membuf ? "memory-bound" : "CPU");
+  printf("latprobe: pid %d, %d thread(s), every %luus do %s work: loops=%lu (-w %lu calibrates it, -l fixes it)\n",
+         getpid(), threads, (unsigned long)interval_us, membuf ? "memory-bound" : "CPU", (unsigned long)loops,
+         (unsigned long)work_us);
   for (int i = 0; i < threads; i++) {
     pthread_t t;
     pthread_create(&t, NULL, worker, NULL);

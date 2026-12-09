@@ -6,3 +6,5 @@ runs/
 .DS_Store
 # remote x86 test host login (contains credentials)
 x86.txt
+# private keys
+*.pem

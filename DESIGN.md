@@ -227,7 +227,7 @@ Scenarios should run only in a disposable Linux VM or privileged container: they
 - iptables rules carry a `lab-` comment, are inserted and deleted explicitly, and their delete loops are bounded.
 - `lab run` traps EXIT / INT / TERM so teardown runs on every exit path; `lab stop` from another terminal is the fallback.
 - After teardown, `lab` checks for leftovers: saved originals not restored, `lab-*` cgroups, netem on lo, iptables rules tagged `lab-`, stray demo processes, scratch files. Any leftover fails the run.
-- Resource limits: memory-pressure holds at most 85% of MemAvailable; memory-leak stops at 50% of MemTotal; dentry-bloat creates 1M names per CPU; disk scenarios write at most about 55% of RAM in scratch files.
+- Resource limits: memory-pressure holds at most 85% of MemAvailable; memory-leak stops at 50% of MemTotal; dentry-bloat creates 1M names per CPU; thp-compaction writes a scratch file about the size of MemAvailable (capped at free disk space minus 1 GiB); other disk scenarios write at most a few GiB.
 
 ### Environments
 
@@ -244,10 +244,10 @@ Before running, `lab check` lists: kernel version, whether cgroup v2 is mounted,
 
 ```bash
 export LAB_ROOT=$HOME/linux-performance-lab
-sudo -E perfdiag eval -scenarios $LAB_ROOT/scenarios -yes -o eval-lab
+sudo env LAB_ROOT=$LAB_ROOT perfdiag eval -scenarios $LAB_ROOT/scenarios -yes -o eval-lab
 ```
 
-perfdiag runs a scenario as `bash -c 'source <temp file>; setup'`, so the script cannot find its own directory. The shared library is therefore found through the `LAB_ROOT` environment variable, which must be passed with `sudo -E`.
+perfdiag runs a scenario as `bash -c 'source <temp file>; setup'`, so the script cannot find its own directory. The shared library is therefore found through the `LAB_ROOT` environment variable, which must survive `sudo`: pass it with `sudo env LAB_ROOT=...` (`sudo -E` also works with classic sudo, but not with sudo-rs, the default since Ubuntu 25.10).
 
 ## Milestones and open questions
 

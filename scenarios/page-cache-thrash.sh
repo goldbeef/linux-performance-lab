@@ -21,12 +21,19 @@ setup() {
   fio --name=lab-pcthrash --directory="$DIR" --rw=write --bs=1M --size=512M --direct=1 >/dev/null || return 1
   cg_create pcthrash || return 1
   cg_set pcthrash memory.max 128M
-  cg_exec pcthrash fio --name=lab-pcthrash --directory="$DIR" --ioengine=mmap --rw=randread --bs=4k \
+  # Fill the cgroup to its limit first with a fast sequential read; otherwise on
+  # a slow disk (a few thousand IOPS) the random reader takes minutes to get there
+  # and its first major faults are only cold misses, not thrashing.
+  cg_exec pcthrash cat "$DIR"/lab-pcthrash.* > /dev/null
+  lab_ready
+  # --invalidate=0: by default fio drops the file's page cache before the job,
+  # which would throw away the prefill above.
+  cg_exec pcthrash fio --name=lab-pcthrash --directory="$DIR" --ioengine=mmap --rw=randread --bs=4k --invalidate=0 \
     --size=512M --time_based --runtime=1d --status-interval=10 --output-format=terse --terse-version=3 |
     awk -F';' '{ split($31, p99, "="); printf "[fio] since start: read iops=%s clat_p99_us=%s\n", $8, p99[2]; fflush() }'
 }
 
-teardown() { cg_destroy pcthrash; rm -rf "$DIR"; }
+teardown() { lab_unready; cg_destroy pcthrash; rm -rf "$DIR"; }
 
 # workingset_refault_file can stay 0 with MGLRU (Ubuntu 6.8 kernels), so
 # count major faults in the cgroup instead.

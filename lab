@@ -16,6 +16,7 @@ export LAB_ROOT
 SCEN_DIR=$LAB_ROOT/scenarios
 EXP_DIR=$LAB_ROOT/experiments
 RUN_STATE=/run/linux-perf-lab
+LAB_STATE=${LAB_STATE:-/var/tmp/linux-perf-lab}   # same default as lib/scenario.sh
 CATEGORIES="cpu memory disk network baseline"
 
 die() { echo "lab: $*" >&2; exit 1; }
@@ -44,7 +45,7 @@ scen_call() {
 preflight() {
   local f=$1 miss out rc
   [ "$(uname -s)" = Linux ] || { echo "not Linux"; return 1; }
-  [ "$(id -u)" = 0 ] || { echo "needs root (sudo -E $0 ...)"; return 1; }
+  [ "$(id -u)" = 0 ] || { echo "needs root (sudo $0 ...)"; return 1; }
   miss=$(missing_requires "$f")
   [ -z "$miss" ] || { echo "missing: $miss (try: sudo $0 setup)"; return 1; }
   out=$(scen_call "$f" check 2>&1); rc=$?
@@ -199,6 +200,7 @@ run_one() {
 
   # setsid: setup gets its own session and process group (pgid == pid), so
   # Ctrl-C reaches only us and we can kill everything setup started at once.
+  rm -f "$LAB_STATE/ready"
   setsid bash -c 'source "$1"; setup' lab "$f" > "$RUN_DIR/setup.log" 2>&1 < /dev/null &
   SETUP_PID=$!
   echo "$name $SETUP_PID $$ $RUN_DIR" > "$RUN_STATE/current"
@@ -207,6 +209,18 @@ run_one() {
   echo "$(bold "$name"): $(hdr "$f" description)"
   [ "$quiet" = 1 ] || { tail -n +1 -f "$RUN_DIR/setup.log" 2>/dev/null | sed -u 's/^/  | /' & TAIL_PID=$!; }
 
+  # Scenarios that prepare data first (write files, fill caches) call lab_ready
+  # when the fault is really running; how long that takes depends on the disk.
+  if grep -q '^[^#]*lab_ready' "$f"; then
+    echo "  [lab] waiting for setup to finish preparing (up to 15 min)"
+    t0=$SECONDS
+    while [ ! -e "$LAB_STATE/ready" ] && [ $((SECONDS - t0)) -lt 900 ]; do
+      kill -0 "$SETUP_PID" 2>/dev/null || break
+      sleep 1
+    done
+    [ -e "$LAB_STATE/ready" ] && echo "  [lab] setup ready after $((SECONDS - t0))s" ||
+      echo "lab: setup did not signal ready" >&2
+  fi
   warmup=$(hdr "$f" warmup); warmup=${warmup:-3}
   t0=$SECONDS
   while [ $((SECONDS - t0)) -lt "$warmup" ]; do
@@ -329,11 +343,11 @@ cmd_setup() {
   if command -v apt-get >/dev/null; then
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -q
-    apt-get install -y -q stress-ng fio iperf3 netperf rt-tests sysstat gcc make iproute2 iptables numactl \
+    apt-get install -y -q stress-ng fio iperf3 netperf rt-tests sysstat gcc libc6-dev make iproute2 iptables numactl \
       conntrack rsync
     apt-get install -y -q "linux-tools-$(uname -r)" bpftrace || echo "lab: perf/bpftrace not installed (optional)"
   elif command -v dnf >/dev/null; then
-    dnf install -y stress-ng fio iperf3 netperf rt-tests sysstat gcc make iproute iptables numactl \
+    dnf install -y stress-ng fio iperf3 netperf rt-tests sysstat gcc glibc-devel make iproute iptables numactl \
       conntrack-tools perf bpftrace || echo "lab: some packages failed (netperf may need EPEL)"
   else
     die "unsupported package manager; install by hand: stress-ng fio iperf3 netperf rt-tests gcc make"

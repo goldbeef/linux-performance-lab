@@ -143,6 +143,9 @@ disk_of() { basename "$(findmnt -no SOURCE -T "$1" 2>/dev/null)"; }
 # parent_disk DEV: the whole disk a partition belongs to (sda2 -> sda).
 parent_disk() { local p; p=$(lsblk -no PKNAME "/dev/$1" 2>/dev/null | head -1); echo "${p:-$1}"; }
 
+# disk_writes DEV: write requests completed (field 8 of /proc/diskstats).
+disk_writes() { awk -v d="$1" '$3 == d { print $8 }' /proc/diskstats; }
+
 # disk_flushes DEV: flush requests completed (field 19 of /proc/diskstats, kernel >= 5.5).
 disk_flushes() { awk -v d="$1" '$3 == d { print $19 }' /proc/diskstats; }
 
@@ -188,6 +191,13 @@ cpu_sys_pct() {
 tracepoint_count() {
   perf stat -x, -e "$1" -a -- sleep "$2" 2>&1 | awk -F, -v e="$1" '$3 == e { print $1 + 0 }'
 }
+
+# lab_ready: called by setup() once its preparation (writing scratch files,
+# filling caches) is done and the fault is running. lab waits for it before the
+# warmup, because preparation takes seconds on a fast disk and minutes on a slow
+# one. teardown() should call lab_unready.
+lab_ready() { mkdir -p "$LAB_STATE"; touch "$LAB_STATE/ready"; }
+lab_unready() { rm -f "$LAB_STATE/ready"; }
 
 # expect_gt LABEL VALUE THRESHOLD: print evidence, succeed when VALUE > THRESHOLD.
 expect_gt() {

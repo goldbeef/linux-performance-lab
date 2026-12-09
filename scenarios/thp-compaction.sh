@@ -10,7 +10,7 @@
 #@ observe: grep -E 'compact_stall|thp_fault' /proc/vmstat   # run twice
 #@ observe: cat /sys/kernel/mm/transparent_hugepage/defrag
 #@ observe: perf record -g -p <pid> -- sleep 5   # stacks in __alloc_pages_direct_compact
-#@ changes: set /sys/kernel/mm/transparent_hugepage/defrag to always (and enabled to madvise if it is never); write a scratch file of ~55% of RAM under /var/tmp/linux-perf-lab/data
+#@ changes: set /sys/kernel/mm/transparent_hugepage/defrag to always (and enabled to madvise if it is never); write a scratch file about the size of MemAvailable under /var/tmp/linux-perf-lab/data (capped at free disk space minus 1 GiB; deleted afterwards)
 . "${LAB_ROOT:?export LAB_ROOT=<path to linux-performance-lab>}/lib/scenario.sh"
 
 DIR=$LAB_TMP/thp-compaction
@@ -27,17 +27,23 @@ check() {
 setup() {
   local mb b
   b=$(lab_bin thpalloc) || return 1
-  mb=$(awk '/^MemTotal:/ { print int($2 * 0.55 / 1024) }' /proc/meminfo)
+  # Enough file data to fill all free memory with page cache, so free 2 MiB
+  # blocks run out and huge page faults must reclaim and compact.
+  mb=$(( $(mem_avail_pct_kb 95) / 1024 ))
   mkdir -p "$DIR"
+  local free_mb; free_mb=$(df -Pm "$DIR" | awk 'NR == 2 { print $4 - 1024 }')
+  [ "$mb" -le "$free_mb" ] || mb=$free_mb
+  [ "$mb" -gt 256 ] || { echo "not enough disk space for the page cache file"; return 1; }
   fio --name=lab-thpfill --directory="$DIR" --rw=write --bs=1M --size="${mb}M" >/dev/null || return 1
   grep -q '\[never\]' "$THP/enabled" && set_choice "$THP/enabled" madvise
   set_choice "$THP/defrag" always
   # Keep the page cache full of this file.
   while :; do cat "$DIR"/* > /dev/null; sleep 5; done &
   sleep 3
+  lab_ready
   exec "$b" -s 1G
 }
 
-teardown() { restore_choice "$THP/defrag"; restore_choice "$THP/enabled"; rm -rf "$DIR"; }
+teardown() { lab_unready; restore_choice "$THP/defrag"; restore_choice "$THP/enabled"; rm -rf "$DIR"; }
 
 verify() { expect_gt "compact_stall growth in 3s" "$(delta 3 vmstat_get compact_stall)" 20; }

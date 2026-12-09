@@ -1,6 +1,6 @@
 # description: Noisy neighbour: stress-ng stream saturates memory bandwidth next to a memory-bound service
 # symptom: The service (PID {pid}) got slower although its own CPU and the code did not change; it is not waiting for CPU
-# root_cause: stress-ng --stream runs on all CPUs but one and saturates memory bandwidth and the shared last-level cache. The service (lab-latprobe, memory-bound work, pinned to its own otherwise idle CPU) does the same work per request, but each request takes longer because its cache misses wait behind the neighbour's traffic: its "work" time rises while its wakeup latency does not. The report should name memory bandwidth / LLC contention from stress-ng (stream) as the cause.
+# root_cause: stress-ng --stream runs on the other CPUs (all but the service's core and its SMT siblings) and saturates memory bandwidth and the shared last-level cache. The service (lab-latprobe, memory-bound work, pinned to its own otherwise idle core) does the same work per request, but each request takes longer because its cache misses wait behind the neighbour's traffic: its "work" time rises while its wakeup latency does not. The report should name memory bandwidth / LLC contention from stress-ng (stream) as the cause.
 # expect: memory bandwidth|bandwidth|LLC|last.level cache|cache (miss|contention)|noisy neighbo
 # expect: stress-ng|stream
 # pid: lab-latprobe
@@ -11,18 +11,34 @@
 #@ observe: the work_us column of lab-latprobe in the log vs its baseline line
 . "${LAB_ROOT:?export LAB_ROOT=<path to linux-performance-lab>}/lib/scenario.sh"
 
+# The victim runs on the last CPU; the neighbour gets every CPU outside that
+# CPU's core, so the slowdown comes from memory, not from sharing a core.
+last=$((NCPU - 1))
+others() {
+  local sib c out=()
+  sib=",$(cat "/sys/devices/system/cpu/cpu$last/topology/thread_siblings_list" 2>/dev/null || echo "$last"),"
+  sib=$(echo "$sib" | sed -E 's/([0-9]+)-([0-9]+)/$(seq -s, \1 \2)/g'); sib=$(eval "echo \"$sib\"")
+  for c in $(seq 0 $((NCPU - 1))); do [[ $sib == *",$c,"* ]] || out+=("$c"); done
+  (IFS=,; echo "${out[*]}")
+}
+
 setup() {
-  local b last=$((NCPU - 1))
+  local b loops cpus
   b=$(lab_bin latprobe) || return 1
-  # Baseline: the service alone.
-  taskset -c "$last" "$b" -m 64M -w 500 -d 5 | tail -n 3 | tee "$LAB_STATE/membw.base" | sed 's/^/[baseline] /'
-  taskset -c "$last" "$b" -m 64M -w 500 | tee "$LAB_STATE/membw.cur" &
-  stress-ng --stream "$last" --taskset "0-$((last - 1))" --timeout 1d
+  cpus=$(others)
+  # Baseline: the service alone. Its calibrated loop count is reused below, so
+  # both runs do exactly the same work (calibrating under load would hide the slowdown).
+  taskset -c "$last" "$b" -m 64M -w 500 -d 5 | tee "$LAB_STATE/membw.base" | sed 's/^/[baseline] /'
+  loops=$(sed -n 's/.*loops=\([0-9]*\).*/\1/p' "$LAB_STATE/membw.base")
+  echo "[lab] neighbour on CPUs $cpus, service on CPU $last"
+  stress-ng --stream "$(echo "$cpus" | tr ',' '\n' | wc -l)" --taskset "$cpus" --timeout 1d &
+  sleep 2
+  taskset -c "$last" "$b" -m 64M -l "$loops" | tee "$LAB_STATE/membw.cur"
 }
 
 teardown() { rm -f "$LAB_STATE/membw.base" "$LAB_STATE/membw.cur"; }
 
-check() { [ "$NCPU" -ge 2 ] || { echo "needs at least 2 CPUs"; return 1; }; }
+check() { [ -n "$(others)" ] || { echo "needs a CPU outside the service's core (at least 2 cores)"; return 1; }; }
 
 work_p50() { tail -n 3 "$1" | sed -n 's/.*work_us p50=\([0-9]*\).*/\1/p' | sort -n | sed -n 2p; }
 verify() {
