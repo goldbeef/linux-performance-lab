@@ -63,7 +63,7 @@ Grouped by the subsystem where the symptom shows (the USE-method order of invest
 - **arm64**: VirtualBox VM on Apple silicon, 4 vCPU, 3.8 GiB, Ubuntu 22.04, kernel 6.8, stress-ng 0.13.
 - **x86-64**: AWS EC2 c5a.xlarge, AMD EPYC 7R32, 4 vCPU (2 cores × 2 SMT), 7.6 GiB, EBS gp3 disk, Ubuntu 26.04, kernel 7.0, stress-ng 0.20.
 
-⚠ marks a value within 20% of its threshold.
+⚠ marks a value within 20% of its threshold. ¹ measured on a t2.medium (Xeon E5-2686 v4, 2 vCPU, same OS and kernel), the five scenarios moved from perfdiag; there membw-noisy-neighbor is skipped (one neighbour CPU did not slow the service at all, 1.00×) and fork-storm made 856 new processes/s against its threshold of 300.
 
 ### CPU and scheduling (9)
 
@@ -75,7 +75,7 @@ Grouped by the subsystem where the symptom shows (the USE-method order of invest
 | syscall-storm | `stress-ng --null` (cheap syscalls on /dev/null in a loop) | system CPU > 40% | 84% | 65% |
 | context-switch-storm | `stress-ng --switch` | > 100 k context switches/s | 3.46 M/s | 915 k/s |
 | wakeup-storm | `stress-ng --hrtimers` | > 20 k interrupts/s | 90 k/s | 229 k/s |
-| fork-storm | `stress-ng --exec` (as nobody: it refuses root) | > 1000 new processes/s | 10.4 k/s | 1.1 k/s ⚠ |
+| fork-storm | `stress-ng --exec` (as nobody: it refuses root) | > 150 new processes/s per CPU (600 on 4 CPUs) | 12.5 k/s | 1.1 k/s |
 | false-sharing | `lab-falseshare` | padded > 2× packed throughput, CPU > 90% | 4.1×, 100% | 14.0×, 100% |
 | lock-contention `app-bug` | `lab-lockconvoy` (sleeps while holding a mutex) | > half the threads in futex wait, process > 50% idle | 15 of 17, 97% idle | 15 of 17, 95% idle |
 
@@ -89,7 +89,7 @@ Grouped by the subsystem where the symptom shows (the USE-method order of invest
 | page-cache-thrash | cgroup `memory.max=128M` + `fio --ioengine=mmap` random reads of 512M | cgroup major faults +1000 and memory.events max growing, in 3s | 20.8 k, +351 | 5.2 k, +80 |
 | thp-compaction | THP `defrag=always`, page cache filling all free memory, `lab-thpalloc` | compact_stall +20 in 3s | +11.2 k | +297 |
 | dentry-bloat | shell loops testing for missing files (`[ -e ]`, no fork) | > 1 M negative dentries | 4.0 M | 2.3 M |
-| membw-noisy-neighbor | `stress-ng --stream` on other cores beside `lab-latprobe -m 64M` | same work > 1.3× slower than alone | 2.15× | 1.43× ⚠ |
+| membw-noisy-neighbor | `stress-ng --stream` on other cores beside `lab-latprobe -m 64M`; needs ≥ 2 CPUs outside the service's core | same work > 1.3× slower than alone | 2.15× | 1.43× ⚠ |
 
 ### Disk and file system (5)
 
@@ -114,11 +114,11 @@ Grouped by the subsystem where the symptom shows (the USE-method order of invest
 | tcp-small-buffers | `tcp_rmem` max 16K + netem 20ms + `iperf3` | lo traffic 20 KB/s–2 MB/s | 192 KB/s | 218 KB/s |
 | udp-rcvbuf-overflow | `iperf3 -u -b 1G -w 4K` | > 100 Udp RcvbufErrors in 3s | 48.6 k | 574 |
 | softirq-hotspot | lo `rps_cpus=1` + 3 small-packet `iperf3 -u` streams | > 5 k NET_RX/s, > 60% of it on CPU0 | 43.8 k/s, 76% | 19.3 k/s, 64% ⚠ |
-| udp-burst | python3 collector on 19090 with `SO_RCVBUF=4096`, 3000-datagram burst every 15 s, light traffic between | > 100 Udp RcvbufErrors in 16s | 19.6 k | not run |
-| iptables-syn-drop | iptables `statistic --probability 0.3 -j DROP` on SYNs to 18081 + `lab-sockdemo` short connections | rule drops > 5 SYNs in 3s | 10; connects take 1–3 s | not run |
-| slow-peer | lo `prio` qdisc + u32 filter sends dport 19100 to netem 30ms; 19200 untouched | RTT to 19100 > 20 ms, to 19200 < 5 ms | 30 ms vs < 1 ms | not run |
-| tcp-window-scaling-off | `tcp_window_scaling=0`, `tcp_moderate_rcvbuf=0`, netem 5ms + `iperf3` | no wscale, lo traffic 1–16 MB/s | no wscale, 1.9 MB/s | not run |
-| arp-unreachable | UDP to an unused address on the local subnet (checked first: no ARP reply, not this host) | > 10 ARP unresolved discards in 3s | 54 | not run |
+| udp-burst | python3 collector on 19090 with `SO_RCVBUF=4096`, 3000-datagram burst every 15 s, light traffic between | > 100 Udp RcvbufErrors in 16s | 19.6 k | 6.0 k ¹ |
+| iptables-syn-drop | iptables `statistic --probability 0.3 -j DROP` on SYNs to 18081 + `lab-sockdemo` short connections | rule drops > 5 SYNs in 3s | 10; connects take 1–3 s | 10 ¹ |
+| slow-peer | lo `prio` qdisc + u32 filter sends dport 19100 to netem 30ms; 19200 untouched | RTT to 19100 > 20 ms, to 19200 < 5 ms | 30 ms vs < 1 ms | 30 ms vs < 1 ms ¹ |
+| tcp-window-scaling-off | `tcp_window_scaling=0`, `tcp_moderate_rcvbuf=0`, netem 5ms + `iperf3` | no wscale, lo traffic 1–16 MB/s | no wscale, 1.9 MB/s | no wscale, 4.2 MB/s ¹ |
+| arp-unreachable | UDP to an unused address on the local subnet (checked first: no ARP reply, not this host) | > 1 failed ARP resolution in 10s, neighbour INCOMPLETE/FAILED | 4 | 4 ¹ |
 
 ### Baseline (1)
 

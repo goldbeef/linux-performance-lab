@@ -1,13 +1,13 @@
 # description: Unreachable next hop: UDP syslog sent to an unused address on the local subnet (no ARP reply)
 # symptom: This host sends logs to the syslog server {dead_ip} (UDP 514); the other side says it receives nothing, and the application reports no errors
-# root_cause: {dead_ip} is on the local subnet but no host answers ARP for it, so every datagram is dropped on this host while waiting for neighbour resolution (NEIGH_FAILED / NEIGH_QUEUEFULL, arp_cache unresolved_discards growing); nothing leaves the NIC. The report should name the failed ARP/neighbour resolution.
+# root_cause: {dead_ip} is on the local subnet but no host answers ARP for it, so every datagram is dropped on this host while waiting for neighbour resolution (drop reasons NEIGH_FAILED / NEIGH_QUEUEFULL; arp_cache res_failed grows every 3 s, the neighbour entry stays INCOMPLETE/FAILED); nothing leaves the NIC. The report should name the failed ARP/neighbour resolution.
 # expect: ARP|NEIGH|neighbou?r
 # tools: drop_reasons|net_drops
 # requires: ip ping
 # warmup: 3
 #@ category: network
 #@ observe: ip neigh | grep -E 'FAILED|INCOMPLETE'
-#@ observe: cat /proc/net/stat/arp_cache     # unresolved_discards (hex, per CPU)
+#@ observe: cat /proc/net/stat/arp_cache     # res_failed, unresolved_discards (hex, per CPU)
 #@ changes: send small UDP datagrams to an unused address on the local subnet (port 514)
 . "${LAB_ROOT:?export LAB_ROOT=<path to linux-performance-lab>}/lib/scenario.sh"
 
@@ -44,18 +44,34 @@ check() {
 setup() {
   local ip; ip=$(dead_ip) || { log "no unused address found in the local subnet"; return 1; }
   log "sending to $ip:514 (no ARP reply)"
+  mkdir -p "$LAB_STATE"; echo "$ip" > "$LAB_STATE/arp-target"
   # bash's /dev/udp: one small datagram every 10 ms, errors ignored like a fire-and-forget logger.
   while :; do echo "lab syslog line $(date +%s)" > "/dev/udp/$ip/514" 2>/dev/null; sleep 0.01; done
 }
 
-teardown() { :; }
+teardown() { rm -f "$LAB_STATE/arp-target"; }
 
-# unresolved_discards: packets dropped while waiting for ARP, summed over CPUs (hex).
-arp_discards() {
+# arp_stat COLUMN: a /proc/net/stat/arp_cache column summed over CPUs (hex).
+arp_stat() {
   local s=0 v
-  for v in $(awk 'NR == 1 { for (i = 1; i <= NF; i++) if ($i == "unresolved_discards") c = i; next } c { print $c }' /proc/net/stat/arp_cache); do
+  for v in $(awk -v k="$1" 'NR == 1 { for (i = 1; i <= NF; i++) if ($i == k) c = i; next } c { print $c }' /proc/net/stat/arp_cache); do
     s=$((s + 16#$v))
   done
   echo "$s"
 }
-verify() { expect_gt "ARP unresolved discards in 3s" "$(delta 3 arp_discards)" 10; }
+
+# Each resolution gives up after 3 s (mcast_solicit 3 x retrans_time 1 s), so a
+# 10 s window sees about 3 failures. unresolved_discards only counts packets
+# dropped from a full queue: how soon the queue fills depends on the NIC's
+# buffer sizes (often on a VirtualBox NIC, rarely within 3 s on an EC2 Xen
+# NIC), so it is shown but not checked.
+verify() {
+  local ip f0 d0 f1 d1
+  ip=$(cat "$LAB_STATE/arp-target" 2>/dev/null)
+  f0=$(arp_stat res_failed); d0=$(arp_stat unresolved_discards)
+  sleep 10
+  f1=$(arp_stat res_failed); d1=$(arp_stat unresolved_discards)
+  echo "info target $ip: $(ip neigh show "$ip" 2>/dev/null | awk '{ print $NF }'); unresolved discards in 10s = $((d1 - d0))"
+  expect_gt "failed ARP resolutions in 10s" $((f1 - f0)) 1 &&
+    expect_gt "target neighbour INCOMPLETE or FAILED (1 = yes)" "$(ip neigh show "$ip" | grep -cE 'INCOMPLETE|FAILED')" 0
+}

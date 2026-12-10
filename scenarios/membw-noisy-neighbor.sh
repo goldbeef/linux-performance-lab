@@ -38,7 +38,12 @@ setup() {
 
 teardown() { rm -f "$LAB_STATE/membw.base" "$LAB_STATE/membw.cur"; }
 
-check() { [ -n "$(others)" ] || { echo "needs a CPU outside the service's core (at least 2 cores)"; return 1; }; }
+# One stream worker cannot saturate a server's memory channels: on a 2-vCPU
+# t2.medium (Xeon E5-2686 v4) the service was not slowed at all (1.00x).
+check() {
+  [ "$(others | tr ',' '\n' | grep -c .)" -ge 2 ] ||
+    { echo "needs at least 2 CPUs outside the service's core for the neighbour (4 vCPUs with SMT)"; return 1; }
+}
 
 work_p50() { tail -n 3 "$1" | sed -n 's/.*work_us p50=\([0-9]*\).*/\1/p' | sort -n | sed -n 2p; }
 verify() {
