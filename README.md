@@ -186,6 +186,8 @@ Rechecks on 2026-12-10, after perfdiag got the `cpu_counters` tool and a present
 
 After a second round of perfdiag fixes (judge interrupts by the CPU time they take, not their count; name the busy neighbours; name the responsible process or socket in the summary) and a fix to udp-burst (one long-lived receiver socket instead of iperf3, whose server opens a new socket per test, so the per-socket drop counters vanished): membw-noisy-neighbor **3/3** (10, 10, 10), udp-burst 3/3 (10, 9, 9, each naming python3 on 127.0.0.1:19090), and softirq-hotspot 3/3 (10, 10, 10) as a check that the interrupt rule did not hide a real softirq problem; 491 k tokens.
 
+Health-check mode (`perfdiag eval -health-check`: no symptom or PID, as plain `perfdiag`), 2026-12-10. A health check run by hand during cgroup-throttle had called the host healthy: it saw CPU PSI some at 56% with 94% idle CPUs and stress-ng at 90% %wait, and dismissed both as test noise. perfdiag's `system_overview` now samples every cgroup's `cpu.stat` for 1 s and lists those being throttled, and the prompt says that tasks waiting on idle CPUs are a present problem whatever the process is called. Afterwards, with no symptom given: cgroup-throttle **3/3** (all 10), cpu-pinned-contention 3/3 (all 10), healthy 3/3 (no false positive); 340 k tokens.
+
 Reboot before a full eval, or `healthy` measures the lab's own history.
 
 ## Safety
