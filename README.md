@@ -37,7 +37,7 @@ sudo ./lab run cgroup-throttle -d 120   # inject; Ctrl-C stops early and cleans 
 sudo ./lab verify          # self-test every scenario (15-25 minutes, longer on slow disks)
 ```
 
-Requirements: Linux with cgroup v2, bash, make, a C compiler, and per scenario the tools in its `requires` line. Tested on arm64 (Ubuntu 22.04, kernel 6.8, VirtualBox) and x86-64 (Ubuntu 26.04, kernel 7.0, AWS EC2); all 31 scenarios pass on both. Containers are not supported.
+Requirements: Linux with cgroup v2, bash, make, a C compiler, and per scenario the tools in its `requires` line. Tested on arm64 (Ubuntu 22.04, kernel 6.8, VirtualBox) and x86-64 (Ubuntu 26.04, kernel 7.0, AWS EC2): all 36 scenarios pass on the arm64 VM; on x86 the first 31 passed on a 4-vCPU c5a.xlarge, and the five moved from perfdiag on a 2-vCPU t2.medium. membw-noisy-neighbor needs at least 4 vCPUs and skips otherwise. Containers are not supported.
 
 ## Commands
 
@@ -58,7 +58,7 @@ Requirements: Linux with cgroup v2, bash, make, a C compiler, and per scenario t
 
 Grouped by the subsystem where the symptom shows (the USE-method order of investigation). `app-bug` marks scenarios whose root cause is in application code. "Injected with" names the tool; `lab-*` are the small C demos in `workloads/`, written only where no stock tool can produce the behaviour.
 
-"Check" is the signal `lab verify` tests, with its threshold. The two right-hand columns are what one full `lab verify` run measured on each test host (both 31/31, 2026-12-09):
+"Check" is the signal `lab verify` tests, with its threshold. The two right-hand columns are what one full `lab verify` run measured on each test host (both 31/31, 2026-12-09), except the five scenarios moved from perfdiag (2026-12-10, see ¹) and fork-storm on arm64 (re-measured after its threshold changed):
 
 - **arm64**: VirtualBox VM on Apple silicon, 4 vCPU, 3.8 GiB, Ubuntu 22.04, kernel 6.8, stress-ng 0.13.
 - **x86-64**: AWS EC2 c5a.xlarge, AMD EPYC 7R32, 4 vCPU (2 cores × 2 SMT), 7.6 GiB, EBS gp3 disk, Ubuntu 26.04, kernel 7.0, stress-ng 0.20.
