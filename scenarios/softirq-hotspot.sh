@@ -1,5 +1,5 @@
 # description: Softirq hot spot: lo's RPS mask sends all receive processing to CPU0
-# symptom: CPUs are not maxed out overall, but local service traffic has become slow and jittery, and one CPU is always busy
+# symptom: Local service traffic has become slow and jittery; one CPU is always busy, and not with any process
 # root_cause: /sys/class/net/lo/queues/rx-0/rps_cpus is set to 1, so receive processing (NET_RX softirq) for all loopback traffic is steered to CPU0. Three iperf3 UDP streams of small packets on ports 5213-5215 generate a high packet rate, so CPU0 spends most of its time in softirq while the other CPUs are not saturated by interrupts. The report should identify NET_RX softirq concentrated on CPU0 and point at the RPS mask on lo (rps_cpus) as the cause.
 # expect: softirq|NET_RX|%soft
 # expect: CPU ?0|cpu0
@@ -12,6 +12,12 @@
 #@ observe: watch -d -n1 'grep NET_RX /proc/softirqs'
 #@ observe: cat /sys/class/net/lo/queues/rx-0/rps_cpus
 #@ changes: set /sys/class/net/lo/queues/rx-0/rps_cpus to 1
+# The other CPUs are busy too, with the senders and receivers themselves (an
+# unthrottled iperf3 stream keeps one CPU busy at each end), but almost none of
+# their time is softirq. Fewer streams leave CPUs idle only on large hosts:
+# with 2 streams an 8-CPU c3.2xlarge was 25% idle with CPU0 at 72% softirq,
+# a 4-CPU VM 5% idle; with 1 stream the VM's CPU0 reached only 7%. iperf3 -b
+# pacing of 64-byte packets was too uneven to use.
 . "${LAB_ROOT:?export LAB_ROOT=<path to linux-performance-lab>}/lib/scenario.sh"
 
 RPS=/sys/class/net/lo/queues/rx-0/rps_cpus
