@@ -4,7 +4,7 @@ Reproducible Linux performance problems, one command each. `lab run <scenario>` 
 
 The lab has two halves:
 
-- **Fault scenarios** (`scenarios/`, 31): a symptom, a known root cause, a self-check. Use them to practise diagnosis, as an eval set for diagnosis tools (they are drop-in compatible with `perfdiag eval`), or as material for "symptom → tool → root cause" write-ups.
+- **Fault scenarios** (`scenarios/`, 36): a symptom, a known root cause, a self-check. Use them to practise diagnosis, as an eval set for diagnosis tools (they are drop-in compatible with `perfdiag eval`), or as material for "symptom → tool → root cause" write-ups.
 - **Experiments** (`experiments/`, 6): one question each ("how much does false sharing cost?"), answered with numbers.
 
 Design notes: [DESIGN.md](DESIGN.md).
@@ -100,7 +100,7 @@ Grouped by the subsystem where the symptom shows (the USE-method order of invest
 | cgroup-io-throttle | cgroup `io.max wbps=1048576` + `dd oflag=direct` | cgroup writes 0.3–2 MB/s, disk > 50% idle | 1024 KB/s, 100% idle | 1024 KB/s, 99% idle |
 | fd-leak `app-bug` | `ulimit -n 1024` + `lab-fdleak` | > 1000 open fds | 1024 | 1024 |
 
-### Network, all on loopback (9)
+### Network (14), on loopback except arp-unreachable
 
 | Scenario | Injected with | Check | arm64 | x86-64 |
 | --- | --- | --- | --- | --- |
@@ -113,6 +113,11 @@ Grouped by the subsystem where the symptom shows (the USE-method order of invest
 | tcp-small-buffers | `tcp_rmem` max 16K + netem 20ms + `iperf3` | lo traffic 20 KB/s–2 MB/s | 192 KB/s | 218 KB/s |
 | udp-rcvbuf-overflow | `iperf3 -u -b 1G -w 4K` | > 100 Udp RcvbufErrors in 3s | 48.6 k | 574 |
 | softirq-hotspot | lo `rps_cpus=1` + 3 small-packet `iperf3 -u` streams | > 5 k NET_RX/s, > 60% of it on CPU0 | 43.8 k/s, 76% | 19.3 k/s, 64% ⚠ |
+| udp-burst | `iperf3 -u -b 1G -w 4K` for 1 s every 15 s, light traffic between | > 100 Udp RcvbufErrors in 16s | 19.6 k | not run |
+| iptables-syn-drop | iptables `statistic --probability 0.3 -j DROP` on SYNs to 18081 + `lab-sockdemo` short connections | rule drops > 5 SYNs in 3s | 10; connects take 1–3 s | not run |
+| slow-peer | lo `prio` qdisc + u32 filter sends dport 19100 to netem 30ms; 19200 untouched | RTT to 19100 > 20 ms, to 19200 < 5 ms | 30 ms vs < 1 ms | not run |
+| tcp-window-scaling-off | `tcp_window_scaling=0`, `tcp_moderate_rcvbuf=0`, netem 5ms + `iperf3` | no wscale, lo traffic 1–16 MB/s | no wscale, 1.9 MB/s | not run |
+| arp-unreachable | UDP to an unused address on the local subnet (checked first: no ARP reply, not this host) | > 10 ARP unresolved discards in 3s | 54 | not run |
 
 ### Baseline (1)
 
@@ -174,7 +179,9 @@ The first full run (2026-12-09, arm64 VM, gpt-5, `-max-turns 8 -max-duration 5`)
 | healthy | 2/10 | 10/10 | Days of scenario runs without a reboot had left huge since-boot drop counters, which perfdiag read as a risk; after a reboot it reports healthy |
 | membw-noisy-neighbor | 2/10 | — | **perfdiag's gap**: the VM has no PMU, so cache misses and memory bandwidth cannot be measured; it blamed CPU pinning, with high confidence |
 
-The other 27 scored 8–10 (judge mean 9.6). Each rerun is a single run: model output varies, so `-runs 3` is needed to call them stable.
+The other 27 scored 8–10 (judge mean 9.6).
+
+Rechecks on 2026-12-10, after perfdiag got the `cpu_counters` tool and a present-evidence rule for health checks (`-repeat 3`, 573 k tokens): healthy 3/3 (judge 10, 10, 10), syscall-storm 3/3 (10, 10, 10), thp-compaction 3/3 (8, 9, 8), membw-noisy-neighbor **2/3** (8, 9, 4). In the miss, perfdiag blamed interrupts on the victim's CPU: without hardware counters in the VM, this scenario stays the least reliable. The five scenarios that moved over from perfdiag passed 5/5 (arp-unreachable 9, iptables-syn-drop 10, slow-peer 10, tcp-window-scaling-off 10, udp-burst 8).
 
 Reboot before a full eval, or `healthy` measures the lab's own history.
 
@@ -182,7 +189,7 @@ Reboot before a full eval, or `healthy` measures the lab's own history.
 
 - Run only on a machine you can rebuild. `lab run` refuses to run on non-Linux or without root.
 - Saved originals live in `/var/tmp/linux-perf-lab/orig*` until restored, so `teardown()` works even when it runs in another process (as under perfdiag).
-- Network scenarios only touch `lo`. A netem qdisc is never put over an existing non-default qdisc. `conntrack-full` tracks loopback traffic only, so a full table cannot cut off SSH. `ephemeral-port-exhaustion` narrows the port range for the whole host while it runs.
+- Network scenarios only touch `lo`, except `arp-unreachable`: it sends small UDP datagrams to an address on the local subnet that it has checked is unused; they never leave the host, but its ARP requests are broadcast on that subnet. `tcp-window-scaling-off` turns off window scaling host-wide while it runs, so new connections (SSH too) get no window scaling until teardown. A netem qdisc is never put over an existing non-default qdisc. `conntrack-full` tracks loopback traffic only, so a full table cannot cut off SSH. `ephemeral-port-exhaustion` narrows the port range for the whole host while it runs.
 - Memory scenarios size themselves from MemAvailable and cap growth (the leak stops at 50% of RAM). Scratch files go under `/var/tmp/linux-perf-lab/data`; the largest, thp-compaction's, is about the size of MemAvailable, capped at free disk space minus 1 GiB.
 - If something is left behind, `lab verify` reports it, and `sudo lab stop` or re-running the scenario's teardown cleans up.
 

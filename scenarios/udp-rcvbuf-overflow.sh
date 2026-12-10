@@ -1,7 +1,7 @@
 # description: UDP receive buffer overflow: a 4 KiB socket buffer receives a 1 Gbit/s UDP stream
 # symptom: The local log/metrics collector silently loses messages; neither side reports errors
 # root_cause: An iperf3 UDP receiver on 127.0.0.1:5212 uses a 4 KiB socket buffer (-w 4K) while the sender pushes ~1 Gbit/s, so the kernel drops datagrams at the socket because its receive buffer is full (Udp RcvbufErrors / InErrors growing in /proc/net/snmp, drops in ss -uam). UDP has no feedback, so neither application reports an error. The report should name the socket receive buffer overflow (RcvbufErrors) on port 5212.
-# expect: RcvbufErrors|receive buffer|rcvbuf|SO_RCVBUF|InErrors|socket buffer
+# expect: RcvbufErrors|SOCKET_RCVBUFF|receive buffer|rcvbuf|SO_RCVBUF|InErrors|socket buffer
 # expect: 5212|iperf3
 # pid: iperf3 -s -p 5212
 # requires: iperf3

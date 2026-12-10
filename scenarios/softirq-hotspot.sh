@@ -4,6 +4,7 @@
 # expect: softirq|NET_RX|%soft
 # expect: CPU ?0|cpu0
 # expect: rps
+# tools: cpu_irq
 # requires: iperf3
 # warmup: 5
 #@ category: network

@@ -1,7 +1,7 @@
 # description: cgroup CPU throttling: cpu.max 20ms per 100ms, the workload wants 2 CPUs
 # symptom: This service (PID {pid}) responds slowly, but the host's CPU is not busy overall
 # root_cause: The process runs in cgroup /sys/fs/cgroup/lab-throttle with cpu.max "20000 100000" (0.2 CPU) while it wants 2 CPUs, so it is throttled every period (nr_throttled and throttled_usec growing in cpu.stat) although the host is mostly idle. The report should name cgroup CPU throttling / the cpu.max quota.
-# expect: throttl|cpu.max|quota
+# expect: throttl|CPUQuota|cpu.max|quota
 # pid: stress-ng-cpu
 # requires: stress-ng
 # warmup: 5

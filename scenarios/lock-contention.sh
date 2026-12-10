@@ -2,6 +2,7 @@
 # symptom: This service (PID {pid}) has very high request latency and low throughput, but its CPU usage is low
 # root_cause: lab-lockconvoy runs 16 worker threads that take one pthread mutex and then sleep 5ms (a blocking call) while holding it, so requests are serialised at ~200/s and the other threads queue on the lock (blocked in futex wait, lock wait ~75ms) while the CPU is idle. The report should identify lock contention (threads blocked on a futex/mutex) in that process; naming the sleep-while-holding-the-lock (update_shared_cache) is best.
 # expect: lock|futex|mutex
+# tools: offcpu_profile|syscall_count|process_info
 # pid: lab-lockconvoy
 # warmup: 4
 #@ category: cpu

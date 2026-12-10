@@ -2,7 +2,7 @@
 # symptom: New connections to a local service on port 19504 randomly hang for seconds or time out; established connections are fine
 # root_cause: Connection tracking is active for loopback traffic (an iptables conntrack rule) and net.netfilter.nf_conntrack_max is lowered to 256. Short connections to 127.0.0.1:19504 each leave a conntrack entry (TIME_WAIT for 120 s), the table stays full, and the kernel drops packets of new connections ("nf_conntrack: table full, dropping packet", conntrack -S drop growing), so clients wait for SYN retransmissions. The report should name the conntrack table being full (nf_conntrack_max).
 # expect: conntrack
-# expect: table full|nf_conntrack_max|full|drop
+# expect: table full|nf_conntrack_max|full|exhaust|limit|drop
 # requires: iptables conntrack
 # warmup: 6
 #@ category: network

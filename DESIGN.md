@@ -4,13 +4,13 @@
 
 ## Goals
 
-linux-performance-lab is a lab of reproducible Linux performance problems. One command injects a performance problem with a known root cause and checks that the problem is really happening. It is PT2 in side-project-ideas, and grows out of perfdiag's `scenarios/inject.sh` (6 scenarios).
+linux-performance-lab is a lab of reproducible Linux performance problems. One command injects a performance problem with a known root cause and checks that the problem is really happening. It is PT2 in side-project-ideas, and grows out of perfdiag's `scenarios/inject.sh` (6 scenarios), which was removed in 2026-12 once `lab run` covered it; perfdiag's 17 eval scenarios moved here at the same time.
 
 The lab has two parts, plus a rule for where the load comes from:
 
 | Part | Contents | Used for |
 | --- | --- | --- |
-| Fault scenarios (`scenarios/`) | 31 injectable performance problems, each with a known root cause, expected symptoms and a self-check | Diagnosis practice; the evaluation set for perfdiag (PT1); "symptom → tool → root cause" material for blog posts |
+| Fault scenarios (`scenarios/`) | 36 injectable performance problems, each with a known root cause, expected symptoms and a self-check | Diagnosis practice; the evaluation set for perfdiag (PT1); "symptom → tool → root cause" material for blog posts |
 | Experiments (`experiments/`) | 6 controlled experiments, each answering one question with numbers | A blog series; baseline workloads for PT3 regression detection |
 | Where the load comes from | Stock tools first (stress-ng, fio, iperf3, netperf, tc, ...); small hand-written C demos (10) only where stock tools cannot produce the behaviour | Less code, trustworthy results, and readers can reproduce with the same tools |
 
@@ -93,7 +93,7 @@ The running scenario is recorded in `/run/linux-perf-lab/current`. `lab stop` an
 
 ## Fault scenarios
 
-31 scenarios, grouped by the subsystem where the symptom shows: CPU and scheduling, memory, disk and file system, network, plus a fault-free baseline. This is also the order of investigation in the USE method: first find which resource is abnormal. Scenarios whose root cause is in application code (lock-contention, memory-leak, fd-leak, close-wait-leak) also carry `#@ tags: app-bug`, so `lab list -t app-bug` filters by root cause without changing the main grouping. ★ marks the 6 scenarios carried over from inject.sh, now with a verify. In the "Injected with" column, `lab-*` are the hand-written C demos; everything else is a stock tool. All network scenarios touch only lo and do not affect the machine's outside connections.
+36 scenarios, grouped by the subsystem where the symptom shows: CPU and scheduling, memory, disk and file system, network, plus a fault-free baseline. This is also the order of investigation in the USE method: first find which resource is abnormal. Scenarios whose root cause is in application code (lock-contention, memory-leak, fd-leak, close-wait-leak) also carry `#@ tags: app-bug`, so `lab list -t app-bug` filters by root cause without changing the main grouping. ★ marks the 6 scenarios carried over from inject.sh, now with a verify. In the "Injected with" column, `lab-*` are the hand-written C demos; everything else is a stock tool. All network scenarios but one touch only lo and do not affect the machine's outside connections. The exception, arp-unreachable, sends small UDP datagrams to an unused address on the local subnet: the datagrams never leave the host (no ARP reply), but its ARP requests are broadcast on that subnet.
 
 Each scenario comes with a "victim", so the symptom has a measurable p99 rather than just "the machine is busy": cyclictest for scheduling latency, netperf TCP_RR for network latency, fio's own clat percentiles for IO latency. The hand-written `lab-latprobe` is used only where "time to do a fixed amount of work" is needed (work stretched by preemption, frequency scaling or cache misses).
 
@@ -133,7 +133,7 @@ Each scenario comes with a "victim", so the symptom has a measurable p99 rather 
 | cgroup-io-throttle | cgroup `io.max wbps=1M` running sequential dd writes | The process writes very slowly, but the disk is idle | cgroup writes between 300 KB/s and 2 MB/s while the disk is > 50% idle (needs a real block device; skipped otherwise) |
 | fd-leak | `ulimit -n 1024`, `lab-fdleak` opens and never closes (stress-ng --open closes in a loop, which is not a leak) | The application reports EMFILE / Too many open files | more than 1000 entries in /proc/<pid>/fd |
 
-### Network (9, all on lo)
+### Network (14, on lo except arp-unreachable)
 
 | Scenario | Injected with | Expected symptom / root cause to find | Verified by |
 | --- | --- | --- | --- |
@@ -146,6 +146,11 @@ Each scenario comes with a "victim", so the symptom has a measurable p99 rather 
 | tcp-small-buffers | `tcp_rmem` max of 16K + netem delay 20ms, throughput measured with `iperf3` | Throughput capped by the BDP (≈ 16K/40ms), CPU and NIC both idle | lo traffic between 20 KB/s and 2 MB/s |
 | udp-rcvbuf-overflow | `iperf3 -u -b 1G -w 4K`: 4K receive buffer, the sender floods | Silent packet loss, no application errors | Udp RcvbufErrors in /proc/net/snmp +100 in 3s |
 | softirq-hotspot | lo `rps_cpus=1` + several small-packet, high-pps `iperf3 -u` streams | NET_RX softirqs concentrated on CPU0, other CPUs not busy | NET_RX > 5000/s and more than 60% of it on CPU0 (an even spread would be 100/nproc %) |
+| udp-burst | `iperf3 -u -b 1G -w 4K` for 1 s every 15 s; light steady traffic between | Intermittent silent loss; a short sampling window sees nothing | Udp RcvbufErrors +100 in a 16 s window |
+| iptables-syn-drop | iptables `-m statistic --probability 0.3 -j DROP` on SYNs to tcp/18081, `lab-sockdemo` short connections | Some connects take > 1 s (SYN retransmit after the 1 s initial RTO), the rest are fast | the rule's packet counter +5 in 3s |
+| slow-peer | lo `prio` qdisc, u32 filter sends dport 19100 into a netem 30ms band; 19200 untouched | Calls to one service ~30 ms slower, another fast, CPU idle | ss RTT to 19100 > 20 ms and to 19200 < 5 ms |
+| tcp-window-scaling-off | `tcp_window_scaling=0`, `tcp_moderate_rcvbuf=0`, `tcp_rmem` max 256K + netem 5ms, `iperf3` | Throughput capped at 64 KB per RTT (≈ 6.5 MB/s) although the buffer allows more | no wscale on the connection; lo traffic 1–16 MB/s |
+| arp-unreachable | bash `/dev/udp` datagrams to an unused address on the local subnet (probed first: no ARP reply, not this host) | Peer receives nothing, sender sees no errors; drops at neighbour resolution, nothing leaves the NIC | arp_cache unresolved_discards +10 in 3s |
 
 ### Baseline (1)
 
@@ -266,6 +271,8 @@ arm64 VM, gpt-5, `-max-turns 8 -max-duration 5`: 27 of 30 passed, one errored; 2
 
 So 30 of 31. The two real lessons are for perfdiag: since-boot totals need to be treated as hints, not findings, more firmly than its prompt does now (the same counters scored 9/10 in a smoke run and 2/10 here); and without a PMU it should recognise memory-bandwidth contention by its shape (same work takes longer, the victim's CPU is not busy, neighbours stream memory) or lower its confidence.
 
+**Rechecks (2026-12-10)**, after perfdiag's fixes (`cpu_counters`; the health-check verdict rests on present evidence; the slower-but-not-waiting pattern in the prompt), three runs each: healthy 3/3, syscall-storm 3/3, thp-compaction 3/3, membw-noisy-neighbor 2/3. membw's two passes used `cpu_counters`, saw that the VM has no hardware counters, kept memory-bandwidth contention as the cause and lowered confidence to medium; the miss blamed interrupts on the victim's CPU instead. The five scenarios moved from perfdiag passed 5/5 on their first eval in the lab.
+
 The run also found a stray fio from dirty-writeback-stall, left by perfdiag's teardown for two hours; `lab verify` caught it later as a leftover. It could not be reproduced, so teardowns now escalate to KILL (`stop_procs`).
 
 ## Milestones and open questions
@@ -308,7 +315,7 @@ Each stage has a gate (◇) based on `lab verify` or experiment data; the next s
 ### Open questions
 
 - [x] Language: everything in the repository (README, DESIGN, scenario texts, code) is in English. Decided 2026-12-09.
-- [ ] Relationship with perfdiag: should perfdiag's 17 built-in scenarios refer to this lab instead, so they are maintained in one place?
+- [x] Relationship with perfdiag: perfdiag ships no scenarios of its own any more; `perfdiag eval` reads this lab's (`$LAB_ROOT/scenarios`). Decided 2026-12-10. Of its 17, 12 already had a lab counterpart (their extra `expect`/`tools` lines were merged in) and 5 moved here: arp-unreachable, iptables-syn-drop, slow-peer, udp-burst, tcp-window-scaling-off (perfdiag's tcp-tuning; window scaling off is a different fault from tcp-small-buffers).
 - [ ] thp-compaction: compact_stall varied from about 190 to 3,600 per 3s between runs on the VM. Keep it as a scenario, or move it into the thp experiment only?
 - [x] `lab run -r`: record per-second metrics from a baseline before the fault to recovery after it, and chart them (`lab plot`). Added 2026-12-09, for blog charts.
 - [ ] Test environments: is there a machine with several NUMA nodes or tunable cpufreq? Without one, the numa and cpufreq-tail experiments have a method but no data.

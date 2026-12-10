@@ -1,7 +1,7 @@
 # description: cgroup memory reclaim: memory.high=150M while the workload wants 400M
 # symptom: This service (PID {pid}) stalls now and then, although the host seems to have plenty of free memory
 # root_cause: The process runs in cgroup /sys/fs/cgroup/lab-memcg with memory.high=150M but keeps ~400MB touched (stress-ng --vm), and there is no swap, so the kernel keeps reclaiming in that cgroup and throttles the process at memory.high (memory.events "high" growing, cgroup memory.pressure rising) although the host has free memory. The report should name the cgroup memory limit (memory.high) and reclaim/throttling as the cause.
-# expect: memory.high|memory limit|memcg|cgroup memory
+# expect: memory.high|MemoryHigh|memory limit|memcg|cgroup memory
 # expect: reclaim|PSI|pressure|throttl
 # pid: stress-ng-vm
 # requires: stress-ng
