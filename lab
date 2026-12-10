@@ -6,11 +6,12 @@
 #   sudo lab run NAME [-d SEC] [-y] [-q] [-r]  inject a fault until SEC elapse or Ctrl-C;
 #                                       -r records metrics every second (metrics.csv)
 #   lab plot [RUN_DIR | NAME]           chart a recorded run (needs gnuplot)
-#   sudo lab verify [NAME...] [-d SEC]  self-test: does each fault really happen?
+#   sudo lab verify [NAME...] [-v]      self-test: does each fault really happen?
 #   sudo lab stop                       stop the running scenario and clean up
 #   lab check                           what this host supports
 #   sudo lab setup                      install the tools and build the demos
 #   lab exp list | sudo lab exp run NAME [ARGS]   quantified experiments
+#   lab help [COMMAND]                  this list, or one command's options (also: lab COMMAND -h)
 set -uo pipefail
 
 LAB_ROOT=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
@@ -433,10 +434,128 @@ cmd_plot() {
   "$LAB_ROOT/lib/plot.sh" "$d"
 }
 
-usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
+
+# cmd_help [COMMAND]: one command's options, or the overview.
+cmd_help() {
+  case ${1:-} in
+    list) cat <<'EOT'
+usage: lab list [-c CATEGORY] [-t TAG]
+
+List the fault scenarios, grouped by category, with their tags and a
+one-line description. Scenarios whose required tools are missing on this
+host are marked [missing: ...].
+
+  -c CATEGORY   only this category: cpu, memory, disk, network, baseline
+  -t TAG        only scenarios with this tag, e.g. app-bug (the root cause
+                is in application code) or cgroup
+EOT
+      ;;
+    info) cat <<'EOT'
+usage: lab info NAME
+
+Show one scenario: its symptom, root cause, the keywords a diagnosis must
+contain, commands to watch the fault, and the system changes it makes
+(undone afterwards).
+EOT
+      ;;
+    run) cat <<'EOT'
+usage: sudo lab run NAME [-d SEC] [-y] [-q] [-r]
+
+Inject one fault and keep it running, so you can diagnose it from another
+terminal. Waits for setup to prepare (if the scenario needs it), checks with
+verify() that the fault is happening, prints commands to watch it, and
+cleans up at the end or on Ctrl-C. The record goes to runs/<time>-NAME/.
+
+  -d SEC   how long the fault runs, in seconds (default 300); Ctrl-C ends it
+           early
+  -y       do not ask before scenarios that change system settings (sysctls,
+           qdiscs, iptables rules, cgroups); they are listed in lab info
+  -q       do not show the scenario's live log (it is still saved to
+           setup.log)
+  -r       record metrics every second, from a baseline before the fault to
+           recovery after it: metrics.csv (phase-tagged), phases.csv, and
+           mpstat/vmstat/iostat output; with gnuplot also metrics.png.
+           RECORD_PAD=SEC sets the baseline and recovery length (default 10)
+
+Stop a running scenario from another terminal with: sudo lab stop
+EOT
+      ;;
+    plot) cat <<'EOT'
+usage: lab plot [RUN_DIR | NAME]
+
+Chart a run recorded with lab run -r as RUN_DIR/metrics.png (needs
+gnuplot): seven panels (CPU, scheduler, memory, reclaim, disk, network, PSI),
+each phase on its own background colour.
+
+  RUN_DIR   a run directory under runs/
+  NAME      a scenario name: its latest recorded run
+  (none)    the latest recorded run of any scenario
+EOT
+      ;;
+    verify) cat <<'EOT'
+usage: sudo lab verify [NAME...] [-v]
+
+Self-test: run each scenario briefly, check with its verify() that the fault
+really happens on this host, and check that teardown leaves nothing behind
+(sysctls, cgroups, qdiscs, iptables rules, processes, scratch files). Prints
+a PASS/FAIL/SKIP summary; exits non-zero if any scenario fails. Waits for
+the host to settle between scenarios. Without NAME, runs all of them
+(15-25 minutes).
+
+  NAME...   only these scenarios
+  -v        show each scenario's live log
+EOT
+      ;;
+    stop) cat <<'EOT'
+usage: sudo lab stop
+
+Stop the scenario that lab run is running (from another terminal) and clean
+up, as Ctrl-C in that terminal would.
+EOT
+      ;;
+    check) cat <<'EOT'
+usage: lab check
+
+What this host supports: kernel, CPUs and memory, root, cgroup v2, PSI,
+THP, NUMA nodes, cpufreq, the netem and conntrack modules, which tools are
+installed, and how many scenarios can run here.
+EOT
+      ;;
+    setup) cat <<'EOT'
+usage: sudo lab setup
+
+Install the tools the scenarios and experiments use (apt or dnf: stress-ng,
+fio, iperf3, netperf, rt-tests, sysstat, bpftrace, perf, gnuplot, ...) and
+build the C demos into bin/.
+EOT
+      ;;
+    exp) cat <<'EOT'
+usage: lab exp list
+       sudo lab exp run NAME [ARGS]
+
+Quantified experiments, each answering one question with numbers.
+
+  list            the experiments and the question each one answers
+  run NAME ARGS   run one; ARGS go to experiments/NAME/run.sh (see its
+                  header). Results go to experiments/NAME/results/
+EOT
+      ;;
+    help|"") usage 0 ;;
+    *) echo "lab: no such command: $1" >&2; usage ;;
+  esac
+}
 
 cmd=${1:-}; shift || true
+# lab COMMAND -h|--help: that command's help. For exp, only right after it:
+# later arguments belong to the experiment.
 case $cmd in
+  exp) case ${1:-} in -h|--help) cmd_help exp; exit 0 ;; esac ;;
+  ""|help|-h|--help) ;;
+  *) for a in "$@"; do case $a in -h|--help) cmd_help "$cmd"; exit 0 ;; esac; done ;;
+esac
+case $cmd in
+  help|-h|--help) cmd_help "${1:-}" ;;
   list) cmd_list "$@" ;;
   info) cmd_info "$@" ;;
   run) cmd_run "$@" ;;

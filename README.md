@@ -52,6 +52,7 @@ Requirements: Linux with cgroup v2, bash, make, a C compiler, and per scenario t
 | `lab check` | Kernel features, tools, and which scenarios can run here |
 | `sudo lab setup` | Install the tools and build the C demos |
 | `lab exp list` / `sudo lab exp run NAME` | Run an experiment; results go to `experiments/NAME/results/` |
+| `lab help [COMMAND]` / `lab COMMAND -h` | The command list, or one command's options and what it does |
 
 ## Scenarios
 
@@ -113,7 +114,7 @@ Grouped by the subsystem where the symptom shows (the USE-method order of invest
 | tcp-small-buffers | `tcp_rmem` max 16K + netem 20ms + `iperf3` | lo traffic 20 KB/s–2 MB/s | 192 KB/s | 218 KB/s |
 | udp-rcvbuf-overflow | `iperf3 -u -b 1G -w 4K` | > 100 Udp RcvbufErrors in 3s | 48.6 k | 574 |
 | softirq-hotspot | lo `rps_cpus=1` + 3 small-packet `iperf3 -u` streams | > 5 k NET_RX/s, > 60% of it on CPU0 | 43.8 k/s, 76% | 19.3 k/s, 64% ⚠ |
-| udp-burst | `iperf3 -u -b 1G -w 4K` for 1 s every 15 s, light traffic between | > 100 Udp RcvbufErrors in 16s | 19.6 k | not run |
+| udp-burst | python3 collector on 19090 with `SO_RCVBUF=4096`, 3000-datagram burst every 15 s, light traffic between | > 100 Udp RcvbufErrors in 16s | 19.6 k | not run |
 | iptables-syn-drop | iptables `statistic --probability 0.3 -j DROP` on SYNs to 18081 + `lab-sockdemo` short connections | rule drops > 5 SYNs in 3s | 10; connects take 1–3 s | not run |
 | slow-peer | lo `prio` qdisc + u32 filter sends dport 19100 to netem 30ms; 19200 untouched | RTT to 19100 > 20 ms, to 19200 < 5 ms | 30 ms vs < 1 ms | not run |
 | tcp-window-scaling-off | `tcp_window_scaling=0`, `tcp_moderate_rcvbuf=0`, netem 5ms + `iperf3` | no wscale, lo traffic 1–16 MB/s | no wscale, 1.9 MB/s | not run |
@@ -182,6 +183,8 @@ The first full run (2026-12-09, arm64 VM, gpt-5, `-max-turns 8 -max-duration 5`)
 The other 27 scored 8–10 (judge mean 9.6).
 
 Rechecks on 2026-12-10, after perfdiag got the `cpu_counters` tool and a present-evidence rule for health checks (`-repeat 3`, 573 k tokens): healthy 3/3 (judge 10, 10, 10), syscall-storm 3/3 (10, 10, 10), thp-compaction 3/3 (8, 9, 8), membw-noisy-neighbor **2/3** (8, 9, 4). In the miss, perfdiag blamed interrupts on the victim's CPU: without hardware counters in the VM, this scenario stays the least reliable. The five scenarios that moved over from perfdiag passed 5/5 (arp-unreachable 9, iptables-syn-drop 10, slow-peer 10, tcp-window-scaling-off 10, udp-burst 8).
+
+After a second round of perfdiag fixes (judge interrupts by the CPU time they take, not their count; name the busy neighbours; name the responsible process or socket in the summary) and a fix to udp-burst (one long-lived receiver socket instead of iperf3, whose server opens a new socket per test, so the per-socket drop counters vanished): membw-noisy-neighbor **3/3** (10, 10, 10), udp-burst 3/3 (10, 9, 9, each naming python3 on 127.0.0.1:19090), and softirq-hotspot 3/3 (10, 10, 10) as a check that the interrupt rule did not hide a real softirq problem; 491 k tokens.
 
 Reboot before a full eval, or `healthy` measures the lab's own history.
 
