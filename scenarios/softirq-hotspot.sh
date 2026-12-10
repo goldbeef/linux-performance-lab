@@ -33,13 +33,22 @@ setup() {
 
 teardown() { restore_file "$RPS"; }
 
-net_rx() { awk -v c="$1" '$1 == "NET_RX:" { print $(c + 2) }' /proc/softirqs; }
 net_rx_all() { awk '$1 == "NET_RX:" { s = 0; for (i = 2; i <= NF; i++) s += $i; print s }' /proc/softirqs; }
-# Both conditions: on an idle host the little NET_RX there is (e.g. the NIC's
-# interrupts) may also sit on CPU0, so the share alone proves nothing.
+# cpu_soft: per CPU, "softirq-ticks total-ticks" from /proc/stat.
+cpu_soft() { awk '$1 ~ /^cpu[0-9]+$/ { t = 0; for (i = 2; i <= 9; i++) t += $i; print $8, t }' /proc/stat; }
+# Judged by time, not by count: with RPS the sending CPU also runs a short
+# NET_RX softirq to hand each batch to CPU0, so on 8 CPUs CPU0 had only 49% of
+# the NET_RX count while spending 70% of its time in softirq (others 0-4%).
+# The rate check keeps an idle host, whose few NIC interrupts may sit on CPU0,
+# from passing.
 verify() {
-  local a0 aa b0 ba
-  a0=$(net_rx 0); aa=$(net_rx_all); sleep 3; b0=$(net_rx 0); ba=$(net_rx_all)
+  local aa ba a b cpu0 rest
+  aa=$(net_rx_all); a=$(cpu_soft); sleep 3; ba=$(net_rx_all); b=$(cpu_soft)
+  read -r cpu0 rest < <(paste <(echo "$a") <(echo "$b") | awk '
+    { p = 100 * ($3 - $1) / ($4 - $2 + 1) }
+    NR == 1 { c0 = p; next } { s += p; n++ }
+    END { printf "%d %d\n", c0, n ? s / n : 0 }')
   expect_gt "NET_RX softirqs/s" $(( (ba - aa) / 3 )) 5000 &&
-    expect_gt "share of NET_RX softirqs on CPU0 % (even spread: $((100 / NCPU)))" $(( (b0 - a0) * 100 / (ba - aa + 1) )) 60
+    expect_gt "CPU0 %soft" "$cpu0" 30 &&
+    expect_gt "CPU0 %soft minus 3x the other CPUs' average ($rest)" $(( cpu0 - 3 * rest )) 0
 }

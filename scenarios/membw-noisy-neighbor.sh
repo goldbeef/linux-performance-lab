@@ -22,18 +22,33 @@ others() {
   (IFS=,; echo "${out[*]}")
 }
 
+# The service's working set: the size of the shared L3, at least 16M. A set
+# that fits the cache alone but is evicted by the neighbour slows the most;
+# measured slowdowns (lab-latprobe -m beside 3-6 stream workers):
+#   c3.2xlarge (25M L3):  8M 1.06x, 16M 1.57x, 32M 1.49x, 64M 1.21x, 256M 1.14x
+#   arm64 VM (no L3 in sysfs): 16M 2.49x, 32M 2.11x, 64M 1.90x
+# More stream workers did not help (64M: 1.21x with 6, 1.22x with 12).
+wset() {
+  local d kb=0
+  for d in /sys/devices/system/cpu/cpu$last/cache/index*; do
+    [ "$(cat "$d/level" 2>/dev/null)" = 3 ] && kb=$(sed 's/K$//' "$d/size")
+  done
+  [[ $kb =~ ^[0-9]+$ ]] || kb=0
+  echo "$(( kb / 1024 > 16 ? kb / 1024 : 16 ))M"
+}
+
 setup() {
-  local b loops cpus
+  local b loops cpus m
   b=$(lab_bin latprobe) || return 1
-  cpus=$(others)
+  cpus=$(others); m=$(wset)
   # Baseline: the service alone. Its calibrated loop count is reused below, so
   # both runs do exactly the same work (calibrating under load would hide the slowdown).
-  taskset -c "$last" "$b" -m 64M -w 500 -d 5 | tee "$LAB_STATE/membw.base" | sed 's/^/[baseline] /'
+  taskset -c "$last" "$b" -m "$m" -w 500 -d 5 | tee "$LAB_STATE/membw.base" | sed 's/^/[baseline] /'
   loops=$(sed -n 's/.*loops=\([0-9]*\).*/\1/p' "$LAB_STATE/membw.base")
-  echo "[lab] neighbour on CPUs $cpus, service on CPU $last"
+  echo "[lab] neighbour on CPUs $cpus, service on CPU $last, working set $m"
   stress-ng --stream "$(echo "$cpus" | tr ',' '\n' | wc -l)" --taskset "$cpus" --timeout 1d &
   sleep 2
-  taskset -c "$last" "$b" -m 64M -l "$loops" | tee "$LAB_STATE/membw.cur"
+  taskset -c "$last" "$b" -m "$m" -l "$loops" | tee "$LAB_STATE/membw.cur"
 }
 
 teardown() { rm -f "$LAB_STATE/membw.base" "$LAB_STATE/membw.cur"; }
