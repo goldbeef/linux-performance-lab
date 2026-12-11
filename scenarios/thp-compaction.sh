@@ -14,6 +14,22 @@
 #@ changes: set /sys/kernel/mm/transparent_hugepage/defrag to always (and enabled to madvise if it is never); write a scratch file about the size of MemAvailable under /var/tmp/linux-perf-lab/data (capped at free disk space minus 1 GiB; deleted afterwards)
 . "${LAB_ROOT:?export LAB_ROOT=<path to linux-performance-lab>}/lib/scenario.sh"
 
+# $THP/enabled decides which memory may get huge pages (always, madvise,
+# never); $THP/defrag decides what a fault does when no free 2 MiB block is
+# left:
+#   always         every THP-eligible fault stalls in direct reclaim and
+#                  compaction until it gets a huge page (this scenario)
+#   defer          never stall: take 4 KiB pages now, wake kswapd and
+#                  kcompactd, and let khugepaged collapse the range later
+#   defer+madvise  MADV_HUGEPAGE ranges stall like always, the rest as defer
+#   madvise        MADV_HUGEPAGE ranges stall like always, the rest fall back
+#                  to 4 KiB pages without reclaim or compaction (usual default)
+#   never          no reclaim or compaction at fault time: use a free huge
+#                  page if there is one, else 4 KiB pages
+# lab-thpalloc uses MADV_HUGEPAGE, so it stalls under always, defer+madvise
+# and madvise alike; always is set so that the stalls do not depend on how
+# the program asks for huge pages. khugepaged/defrag (0/1) is a separate
+# switch for khugepaged's own background compaction.
 DIR=$LAB_TMP/thp-compaction
 THP=/sys/kernel/mm/transparent_hugepage
 
