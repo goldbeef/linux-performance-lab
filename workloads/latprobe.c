@@ -14,8 +14,11 @@
  * -l to later runs: calibrating again under load would absorb the slowdown.
  *
  * -m SIZE makes the work memory-bound: it reads cache lines scattered over a
- * SIZE buffer (bigger than the LLC) instead of spinning in registers, so it
- * slows down when someone else saturates memory bandwidth.
+ * SIZE buffer instead of spinning in registers, so it slows down when someone
+ * else evicts it from the shared cache or saturates memory bandwidth. A buffer
+ * about the size of the L3 slows down the most (membw-noisy-neighbor measures
+ * this): alone it mostly stays in cache, next to a streaming neighbour it
+ * goes to memory.
  */
 #include "common.h"
 

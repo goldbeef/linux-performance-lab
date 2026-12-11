@@ -45,6 +45,8 @@ setup() {
   exec "$b" -s 1G
 }
 
-teardown() { lab_unready; stop_procs 'fio --name=lab-thpfill'; restore_choice "$THP/defrag"; restore_choice "$THP/enabled"; rm -rf "$DIR"; }
+# The cat loop dies with setup's process group; stopping it here is a safety net
+# in case something left the group (fio only writes the file and exits).
+teardown() { lab_unready; stop_procs "cat $DIR/"; restore_choice "$THP/defrag"; restore_choice "$THP/enabled"; rm -rf "$DIR"; }
 
 verify() { expect_gt "compact_stall growth in 3s" "$(delta 3 vmstat_get compact_stall)" 20; }
