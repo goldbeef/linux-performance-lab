@@ -1,6 +1,6 @@
 # description: Memory pressure: stress-ng pins ~85% of memory while a file reader needs page cache
 # symptom: The whole host becomes slow from time to time, and file reads are much slower than usual
-# root_cause: stress-ng --vm keeps ~85% of memory resident as anonymous memory, and there is no swap to push it out. A buffered reader (fio, sequential reads of a 1 GiB file) needs more page cache than is left, so the kernel reclaims continuously (kswapd busy, direct reclaim, workingset refaults, PSI memory rising) and the reader keeps going back to disk. The report should name memory pressure / reclaim and stress-ng as the memory consumer.
+# root_cause: stress-ng --vm keeps ~85% of memory resident as anonymous memory, and there is no swap to push it out. Page cache is squeezed to a few hundred MB, smaller than the file a buffered reader (fio) reads over and over (30% of MemAvailable, at least 1 GiB), so kswapd reclaims page cache continuously (pgscan_kswapd in the hundreds of thousands of pages/s) and every pass of the reader goes back to disk. The reclaimed pages are clean cache and kswapd keeps up, so there is almost no direct reclaim, and the kernel sees the re-reads as streaming rather than thrashing (few workingset refaults): memory PSI stays near zero while IO PSI is high (about 20% on the arm64 VM). The report should name memory pressure / reclaim and stress-ng as the memory consumer.
 # expect: memory pressure|reclaim|kswapd|PSI|refault|thrash|low (free|available) memory
 # expect: stress-ng
 # pid: stress-ng-vm
@@ -9,8 +9,8 @@
 # ready: 900
 #@ category: memory
 #@ observe: vmstat 1         # free low, bi high, cache not growing
-#@ observe: cat /proc/pressure/memory
-#@ observe: sar -B 1         # pgscank/s pgscand/s
+#@ observe: sar -B 1         # pgscank/s high, pgscand/s near 0
+#@ observe: cat /proc/pressure/memory /proc/pressure/io   # memory PSI near 0, IO PSI high: low memory PSI does not mean no memory problem
 #@ changes: write a scratch file of 30% of MemAvailable (at least 1 GiB) under /var/tmp/linux-perf-lab/data (deleted afterwards)
 . "${LAB_ROOT:?export LAB_ROOT=<path to linux-performance-lab>}/lib/scenario.sh"
 
@@ -42,11 +42,12 @@ teardown() { lab_unready; stop_procs 'fio --name=lab-memread'; rm -rf "$DIR"; }
 
 pgscan() { awk '$1 ~ /^pgscan_(kswapd|direct)$/ { s += $2 } END { print s + 0 }' /proc/vmstat; }
 verify() {
-  local scan p
+  local scan
   # 10s, not 3s: kswapd (especially with MGLRU) reclaims in bursts several
   # seconds apart, so a short window can fall between two bursts.
   scan=$(delta 10 pgscan)
-  p=$(psi memory some avg10)
-  echo "info PSI memory some avg10 = $p"
+  # Shown, not checked: reclaim of clean cache by kswapd stalls no task, so
+  # memory PSI stays near zero; the reader's waits count as IO pressure.
+  echo "info PSI some avg10: memory $(psi memory) io $(psi io)"
   expect_gt "pages scanned by reclaim in 10s" "$scan" 10000
 }
