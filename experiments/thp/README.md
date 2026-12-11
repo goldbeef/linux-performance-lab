@@ -9,7 +9,9 @@
 - **First touch:** the time to write one byte per 4 KiB page of the whole buffer, i.e. the page faults. With huge pages one fault maps 2 MiB (but must zero 2 MiB).
 - **Random access:** a pointer chase with one node per cache line, linked in a random cycle, so every load depends on the previous one and usually lands on a different page. The time per load includes TLB misses and page walks; huge pages cover 512 times more memory per TLB entry.
 
-Buffer sizes 64M, 256M and 1G. `huge_pct` is the share of the buffer actually backed by huge pages (from `smaps_rollup`). If the system is short of free 2 MiB blocks it will be lower; see the `thp-compaction` scenario for what that costs.
+Buffer sizes 64M, 256M and 1G.
+
+`huge_pct` is the share of the buffer actually backed by huge pages: after the first touch, `exp-ptrchase` reads `AnonHugePages` from `/proc/self/smaps_rollup` and divides it by the buffer size (a 256M buffer with `AnonHugePages: 262144 kB` is 100%). It is measured in a separate run with few accesses, since only the faults matter. `MADV_HUGEPAGE` is a request, not a guarantee: each fault needs a free, physically contiguous 2 MiB block, and when there is none and `defrag` does not allow compaction at fault time (`never`, or `defer`), the kernel silently maps 4 KiB pages instead (`thp_fault_fallback` grows in `/proc/vmstat`). Without this column a "huge" row made of small pages would look like THP brings nothing. `run.sh` warns and marks the row "(too few huge pages)" when the huge-page run gets under 50%; check `transparent_hugepage/defrag` and the free 2 MiB blocks in `/proc/buddyinfo` then. The 4k rows use `MADV_NOHUGEPAGE` and should read 0. When compaction is allowed, getting those 2 MiB blocks has its own cost: see the `thp-compaction` scenario.
 
 ```bash
 ./lab exp run thp            # SIZES="64M 256M 1G" REPEAT=5
