@@ -393,10 +393,12 @@ cmd_setup() {
       conntrack rsync
     apt-get install -y -q "linux-tools-$(uname -r)" bpftrace || echo "lab: perf/bpftrace not installed (optional)"
     apt-get install -y -q gnuplot-nox || echo "lab: gnuplot not installed (optional, for lab plot)"
+    apt-get install -y -q libtcmalloc-minimal4 libjemalloc2 || echo "lab: tcmalloc/jemalloc not installed (optional, for the malloc experiment)"
   elif command -v dnf >/dev/null; then
     dnf install -y stress-ng fio iperf3 netperf rt-tests sysstat gcc glibc-devel make iproute iptables numactl \
       conntrack-tools perf bpftrace || echo "lab: some packages failed (netperf may need EPEL)"
     dnf install -y gnuplot || echo "lab: gnuplot not installed (optional, for lab plot)"
+    dnf install -y gperftools-libs jemalloc || echo "lab: tcmalloc/jemalloc not installed (optional, for the malloc experiment; jemalloc may need EPEL)"
   else
     die "unsupported package manager; install by hand: stress-ng fio iperf3 netperf rt-tests gcc make"
   fi

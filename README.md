@@ -5,7 +5,7 @@ Reproducible Linux performance problems, one command each. `lab run <scenario>` 
 The lab has two halves:
 
 - **Fault scenarios** (`scenarios/`, 36): a symptom, a known root cause, a self-check. Use them to practise diagnosis, as an eval set for diagnosis tools (they are drop-in compatible with `perfdiag eval`), or as material for "symptom → tool → root cause" write-ups.
-- **Experiments** (`experiments/`, 6): one question each ("how much does false sharing cost?"), answered with numbers.
+- **Experiments** (`experiments/`, 7): one question each ("how much does false sharing cost?"), answered with numbers.
 
 Design notes: [DESIGN.md](DESIGN.md).
 
@@ -136,6 +136,7 @@ Grouped by the subsystem where the symptom shows (the USE-method order of invest
 | [numa](experiments/numa/) | How much slower is memory on the other NUMA node? | 2+ NUMA nodes |
 | [pagecache-reclaim](experiments/pagecache-reclaim/) | Once page cache fills memory, how much slower does getting new memory become? | root, cgroup v2 |
 | [cpufreq-tail](experiments/cpufreq-tail/) | How much does the CPU frequency governor change tail latency? | writable cpufreq (usually bare metal) |
+| [malloc](experiments/malloc/) | How do glibc malloc (ptmalloc), tcmalloc and jemalloc compare in throughput, CPU and memory? | tcmalloc/jemalloc libraries (`lab setup` installs them; a missing one is skipped) |
 
 Each experiment's README has the method and the results measured so far, with the environment they were measured in. `REPEAT=N` (default 5) sets the repetitions per data point; tables report median, min and max. An experiment whose requirements are not met prints `skip:` and why.
 
