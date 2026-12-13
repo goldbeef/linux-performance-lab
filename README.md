@@ -5,7 +5,7 @@ Reproducible Linux performance problems, one command each. `lab run <scenario>` 
 The lab has two halves:
 
 - **Fault scenarios** (`scenarios/`, 36): a symptom, a known root cause, a self-check. Use them to practise diagnosis, as an eval set for diagnosis tools (they are drop-in compatible with `perfdiag eval`), or as material for "symptom → tool → root cause" write-ups.
-- **Experiments** (`experiments/`, 7): one question each ("how much does false sharing cost?"), answered with numbers.
+- **Experiments** (`experiments/`, 13): one question each ("how much does false sharing cost?"), answered with numbers.
 
 Design notes: [DESIGN.md](DESIGN.md).
 
@@ -136,6 +136,12 @@ Grouped by the subsystem where the symptom shows (the USE-method order of invest
 | [numa](experiments/numa/) | How much slower is memory on the other NUMA node? | 2+ NUMA nodes |
 | [pagecache-reclaim](experiments/pagecache-reclaim/) | Once page cache fills memory, how much slower does getting new memory become? | root, cgroup v2 |
 | [cpufreq-tail](experiments/cpufreq-tail/) | How much does the CPU frequency governor change tail latency? | writable cpufreq (usually bare metal) |
+| [cgroup-cpu](experiments/cgroup-cpu/) | With one CPU's worth of cgroup limit, what do 1, 2 and 4 threads of a CPU-bound program get, under a `cpu.max` quota and under `cpuset`? | root, cgroup v2 |
+| [disk-fio](experiments/disk-fio/) | How do block size, random vs sequential, read vs write, and direct vs buffered I/O change disk performance? | fio, python3, free space for the test file (1G) |
+| [io-scheduler](experiments/io-scheduler/) | What does the block I/O scheduler (none, mq-deadline, bfq, kyber) change for throughput and for latency under contention? | root, fio, python3, a disk with a selectable scheduler |
+| [socket-buffer](experiments/socket-buffer/) | How much do TCP and UDP socket buffer sizes limit throughput, with and without network delay? | root, iperf3, python3, tc |
+| [latency-throughput](experiments/latency-throughput/) | How does network latency (RTT) change TCP and UDP throughput, for bulk transfers and for short fetches? | root, iperf3, python3, tc |
+| [tcp-congestion](experiments/tcp-congestion/) | How do reno, cubic and bbr compare across latency, loss, jitter, socket buffer size and bottleneck queue depth? | root, iperf3, python3, tc, tcp_bbr module |
 | [malloc](experiments/malloc/) | How do glibc malloc (ptmalloc), tcmalloc and jemalloc compare in throughput, CPU and memory? | tcmalloc/jemalloc libraries (`lab setup` installs them; a missing one is skipped) |
 
 Each experiment's README has the method and the results measured so far, with the environment they were measured in. `REPEAT=N` (default 5) sets the repetitions per data point; tables report median, min and max. An experiment whose requirements are not met prints `skip:` and why.

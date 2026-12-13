@@ -1,0 +1,35 @@
+# experiment: disk-fio
+# disk: sda HARDDISK (rotational=1, scheduler=none), ext4 on /dev/sda2; file 1G; runtime 5s; fio fio-3.28
+# date: 2026-12-13T06:51:09+00:00
+# kernel: 6.8.0-149-generic aarch64
+# cpu: Apple  x 4
+# virtualization: none
+# memory: 3.7 GiB
+# thp: always [madvise] never
+# governor: n/a
+# repeat: 5
+rw,bs,io,iops_median,iops_min,iops_max,mb_s,lat_avg_us,lat_p99_us,cpu_usr_pct,cpu_sys_pct
+randread,4k,direct,6265.0,3750.0,6539.0,25.7,159.2,358,0.8,6.1
+randread,4k,buffered,7366.0,7080.0,8626.0,30.2,135.4,293,0.6,7.9
+randread,64k,direct,5593.0,5111.0,6039.0,366.5,178.5,226,0.5,5.5
+randread,64k,buffered,116846.0,71259.0,167483.0,7657.6,8.4,196,3.6,50.7
+randread,1M,direct,1554.0,1288.0,2132.0,1629.8,642.9,963,0.1,6.6
+randread,1M,buffered,19977.0,18186.0,21404.0,20947.8,49.9,134,0.6,98.7
+randwrite,4k,direct,13560.0,12162.0,14306.0,55.5,73.2,216,2.4,16.8
+randwrite,4k,buffered,81391.0,69796.0,99718.0,333.4,7.5,21,5.2,27.8
+randwrite,64k,direct,10058.0,8546.0,12289.0,659.1,98.6,473,5.4,16.7
+randwrite,64k,buffered,31314.0,14615.0,50773.0,2052.2,28.2,202,6.3,82.5
+randwrite,1M,direct,764.0,193.0,1907.0,801.2,1307.3,8847,1.9,4.6
+randwrite,1M,buffered,1365.0,211.0,2329.0,1431.4,637.8,11338,2.2,17.5
+read,4k,direct,6988.0,4519.0,7813.0,28.6,142.4,449,1.1,9.3
+read,4k,buffered,218235.0,139607.0,283438.0,893.9,4.1,159,8.8,35.3
+read,64k,direct,6004.0,4270.0,6971.0,393.5,166.2,412,0.4,7.7
+read,64k,buffered,14745.0,6360.0,20135.0,966.4,65.1,489,1.4,33.3
+read,1M,direct,1494.0,1206.0,2187.0,1566.7,668.6,1122,0.2,7.0
+read,1M,buffered,1303.0,1051.0,1909.0,1366.7,717.7,4358,0.4,50.3
+write,4k,direct,11214.0,8441.0,20159.0,45.9,88.5,268,2.4,16.9
+write,4k,buffered,332056.0,201417.0,431693.0,1360.1,1.9,12,15.0,75.0
+write,64k,direct,9505.0,6042.0,11160.0,622.9,104.5,375,4.0,16.4
+write,64k,buffered,20728.0,3968.0,30054.0,1358.4,26.7,120,2.5,51.0
+write,1M,direct,705.0,332.0,1443.0,739.7,1416.3,9372,1.8,4.5
+write,1M,buffered,480.0,111.0,1932.0,503.4,701.2,11076,1.2,25.0

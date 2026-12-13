@@ -67,5 +67,17 @@ exp_table() {
   [ -z "${SUDO_UID:-}" ] || chown -R "$SUDO_UID:${SUDO_GID:-$SUDO_UID}" "$(dirname "$RESULTS")"
 }
 
+# iperf3_retry ARGS...: iperf3 client into $OUT (stderr in $OUT.err). The
+# server takes one test at a time and may still be closing the previous one
+# ("the server is busy"), so try up to 3 times, 1 s apart.
+iperf3_retry() {
+  local i
+  for i in 1 2 3; do
+    iperf3 "$@" > "$OUT" 2> "$OUT.err" && return 0
+    sleep 1
+  done
+  return 1
+}
+
 # kv KEY: read "a=1 b=2" lines on stdin, print the value of KEY.
 kv() { tr ' ' '\n' | sed -n "s/^$1=//p"; }
