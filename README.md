@@ -167,7 +167,7 @@ Each experiment's README has the method and the results measured so far, with th
 
 ## Using it with perfdiag
 
-Scenario headers use the same `# key: value` format as [perfdiag](../ai-performance-assistant) `eval`; lab-only metadata uses `#@ key: value`, which perfdiag ignores. perfdiag sources scenarios from a temp file, so the shared library is found through `LAB_ROOT`:
+Scenario headers use the same `# key: value` format as [perfdiag](https://github.com/goldbeef/ai-performance-assistant) `eval`; lab-only metadata uses `#@ key: value`, which perfdiag ignores. perfdiag sources scenarios from a temp file, so the shared library is found through `LAB_ROOT`:
 
 ```bash
 export LAB_ROOT=$HOME/linux-performance-lab
