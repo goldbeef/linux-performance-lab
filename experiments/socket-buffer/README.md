@@ -27,9 +27,44 @@ sudo RTTS="0 100" BUFS="1M 8M" ./lab exp run socket-buffer
 
 Test VM: VirtualBox on Apple silicon, 4 vCPU, 3.7 GiB, Ubuntu 22.04, kernel 6.8.0-149 aarch64, 2026-12-13. Defaults: `tcp_rmem` 4096 131072 6291456, `tcp_wmem` 4096 16384 4194304, `rmem_max`/`wmem_max`/`rmem_default` 212992. iperf 3.9.
 
+### The buffer settings
+
+All values are in bytes, per socket.
+
+| setting | value here | what it does |
+| --- | --- | --- |
+| `net.ipv4.tcp_rmem` | 4096 131072 6291456 | TCP receive buffer: minimum (kept even under memory pressure), initial size of a new connection (128 KB), and the most **autotuning** may grow it to (6 MB) |
+| `net.ipv4.tcp_wmem` | 4096 16384 4194304 | TCP send buffer, the same three: 4 KB, 16 KB to start, autotuned up to 4 MB |
+| `net.core.rmem_max` / `wmem_max` | 212992 | the most an application gets from `setsockopt(SO_RCVBUF / SO_SNDBUF)`, for any protocol |
+| `net.core.rmem_default` | 212992 | the receive buffer of a new non-TCP socket (UDP); TCP starts from `tcp_rmem`'s middle value instead |
+
+- **Autotuning:** when the application sets no buffer, the kernel grows a TCP connection's buffers from what actually arrives. The limits are only the third values of `tcp_rmem` and `tcp_wmem`.
+  - The kernel computes these at boot from the memory size, at most 6 MB and 4 MB on recent kernels.
+  - The receiver advertises only part of its buffer as window (about 60% here: see [latency-throughput](../latency-throughput/)).
+  - The send buffer must hold everything sent but not yet acknowledged, plus what is not yet sent, so it limits a long, fast path too.
+  - To go faster on such a path, raise both third values.
+- **`rmem_max` / `wmem_max` limit only buffers an application sets itself.**
+  - The kernel doubles the requested size, half of it for its own overhead, so the most an application gets is 2 × 212992 = 416 KB.
+  - A larger request is cut down silently, without an error. Setting a buffer also turns autotuning off for that socket: the capped row below.
+  - They do not limit autotuning.
+- **`rmem_default`, 212992,** is sized for 256 small packets (832 bytes of memory each). The UDP "default" row below uses it.
+- **iperf 3.9,** as shipped with Ubuntu 22.04:
+  - `-w` sets both `SO_SNDBUF` and `SO_RCVBUF`.
+  - This version exits with an error when `-w` is not granted in full, instead of running with less. The capped row is therefore measured with Python first, then run at the size the kernel gives.
+
+In short: an ordinary TCP application relies on autotuning, so `tcp_rmem`/`tcp_wmem`'s third values matter. An application that sets its own buffers, and UDP, depend on `rmem_max`/`wmem_max`/`rmem_default`.
+
+```bash
+sysctl net.ipv4.tcp_rmem net.ipv4.tcp_wmem net.core.rmem_max net.core.wmem_max net.core.rmem_default
+# e.g. a long fast path: raise autotuning's limits and the setsockopt limits to 16 MB
+sysctl -w net.ipv4.tcp_rmem="4096 131072 16777216"
+sysctl -w net.ipv4.tcp_wmem="4096 16384 16777216"
+sysctl -w net.core.rmem_max=16777216 net.core.wmem_max=16777216
+```
+
 ### TCP, Mbit/s
 
-| buffer (`-w`) | RTT 0 | RTT 10 ms | limit at 10 ms | RTT 50 ms | limit at 50 ms |
+| buffer (`-w`) | RTT 0 | RTT 10 ms | window limit at 10 ms | RTT 50 ms | window limit at 50 ms |
 | --- | --- | --- | --- | --- | --- |
 | 16K | 1928 | 2 | 13 | 1 | 3 |
 | 64K | 8114 | 50 | 52 | 4 | 10 |
@@ -38,6 +73,15 @@ Test VM: VirtualBox on Apple silicon, 4 vCPU, 3.7 GiB, Ubuntu 22.04, kernel 6.8.
 | 4M | 113480 | 4282 | 3355 | 898 | 671 |
 | default (autotuning) | 110490 | **2609** | — | **530** | — |
 | 4M asked, `rmem_max` default → 416K | 96502 | **176** | 170 | **38** | 34 |
+
+**Reading the table:**
+- **Measured and limit:** "RTT 10 ms" and "window limit at 10 ms" are the same setting. The first is measured (iperf3, median of 5). The second is computed: at most one window per RTT, so buffer bytes × 8 / RTT. For example 64K: 65536 × 8 / 0.010 s = 52 Mbit/s; 1M: 839; 4M: 3355.
+- **The capped row:** its limit is computed from what the kernel grants, `rmem_max`: 212992 × 8 / 0.010 s = 170. The measured 176 matches, so the application really ran with a ~208 KB window, not 4 MB.
+- **Autotuning:** it has no fixed buffer (it grows up to `tcp_rmem` max), so there is no limit to compute: "—".
+- **Comparing the two columns:**
+  - **Measured ≈ limit** (64K: 50 vs 52; capped: 176 vs 170): the buffer alone sets the throughput; the path could carry more.
+  - **Measured 1.2–1.3× above the limit** (256K to 4M): the limit uses the requested size, but the kernel doubles it (`sndbuf_kb` and `rcvbuf_kb` in the CSV are 2×), and the window is part of the doubled buffer, a little more than the request. The limit is an approximate bound.
+  - **Measured far below the limit** (16K: 2 vs 13): a window of only one or two segments. Probably it stalls on delayed ACKs: the receiver waits for a second segment before it acknowledges, while the sender cannot send one with the window full. This was not checked separately.
 
 ### UDP at 2 Gbit/s, RTT 0
 
@@ -56,8 +100,7 @@ Median of 5 runs ([CSV](results/ubuntu2204-20261213-083201.csv), with min/max an
 
 - **With any RTT, the window sets the speed.**
   - Throughput tracks buffer / RTT: each 4× bigger buffer gives about 4× the throughput, and each 5× longer RTT about 1/5.
-  - Measured values run up to 1.3× above the `limit` column. The kernel doubles the requested size (`sndbuf_kb` and `rcvbuf_kb` in the CSV are 2×) and advertises part of the doubled buffer as window.
-  - The smallest buffers fall below the limit: a window of a few segments interacts with delayed ACKs.
+  - How the measured values compare with the window limit is in the notes under the TCP table.
 - **At RTT 0 the buffer matters much less.** On `lo` the "network" is a memory copy, and from 256K up the limit is CPU and scheduling. The RTT 0 numbers also swing between runs (the CSV's min/max: 36–107 Gbit/s for 256K), depending on which CPUs sender and receiver land on.
 - **Autotuning is good, up to `tcp_rmem` max.**
   - Without `-w`, TCP reached 2609 Mbit/s at 10 ms and 530 at 50 ms.
