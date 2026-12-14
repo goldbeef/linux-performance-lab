@@ -35,6 +35,8 @@ sudo ./lab setup          # apt/dnf: stress-ng fio iperf3 netperf rt-tests gcc m
 ./lab info cgroup-throttle
 sudo ./lab run cgroup-throttle -d 120   # inject; Ctrl-C stops early and cleans up
 sudo ./lab verify          # self-test every scenario (15-25 minutes, longer on slow disks)
+./lab exp list            # the experiments
+sudo ./lab exp run tcp-congestion   # one experiment; CSV in experiments/tcp-congestion/results/
 ```
 
 Requirements: Linux with cgroup v2, bash, make, a C compiler, and per scenario the tools in its `requires` line. Tested on arm64 (Ubuntu 22.04, kernel 6.8, VirtualBox) and x86-64 (Ubuntu 26.04, kernel 7.0, AWS EC2): all 36 scenarios pass on the arm64 VM; on x86 the first 31 passed on a 4-vCPU c5a.xlarge, and the five moved from perfdiag on a 2-vCPU t2.medium. membw-noisy-neighbor needs at least 4 vCPUs and skips otherwise. Containers are not supported.
@@ -128,23 +130,32 @@ Grouped by the subsystem where the symptom shows (the USE-method order of invest
 
 ## Experiments
 
-| Experiment | Question | Needs |
-| --- | --- | --- |
-| [false-sharing](experiments/false-sharing/) | How much slower is it when threads write neighbouring variables in one cache line? | 2+ CPUs |
-| [syscall-vdso](experiments/syscall-vdso/) | What does one system call cost, and how much does the vDSO save? | anything |
-| [thp](experiments/thp/) | What do transparent huge pages change for random access and for page faults? | THP not `never` |
-| [numa](experiments/numa/) | How much slower is memory on the other NUMA node? | 2+ NUMA nodes |
-| [pagecache-reclaim](experiments/pagecache-reclaim/) | Once page cache fills memory, how much slower does getting new memory become? | root, cgroup v2 |
-| [cpufreq-tail](experiments/cpufreq-tail/) | How much does the CPU frequency governor change tail latency? | writable cpufreq (usually bare metal) |
-| [cgroup-cpu](experiments/cgroup-cpu/) | With one CPU's worth of cgroup limit, what do 1, 2 and 4 threads of a CPU-bound program get, under a `cpu.max` quota and under `cpuset`? | root, cgroup v2 |
-| [disk-fio](experiments/disk-fio/) | How do block size, random vs sequential, read vs write, and direct vs buffered I/O change disk performance? | fio, python3, free space for the test file (1G) |
-| [io-scheduler](experiments/io-scheduler/) | What does the block I/O scheduler (none, mq-deadline, bfq, kyber) change for throughput and for latency under contention? | root, fio, python3, a disk with a selectable scheduler |
-| [socket-buffer](experiments/socket-buffer/) | How much do TCP and UDP socket buffer sizes limit throughput, with and without network delay? | root, iperf3, python3, tc |
-| [latency-throughput](experiments/latency-throughput/) | How does network latency (RTT) change TCP and UDP throughput, for bulk transfers and for short fetches? | root, iperf3, python3, tc |
-| [tcp-congestion](experiments/tcp-congestion/) | How do reno, cubic and bbr compare across latency, loss, jitter, socket buffer size and bottleneck queue depth? | root, iperf3, python3, tc, tcp_bbr module |
-| [malloc](experiments/malloc/) | How do glibc malloc (ptmalloc), tcmalloc and jemalloc compare in throughput, CPU and memory? | tcmalloc/jemalloc libraries (`lab setup` installs them; a missing one is skipped) |
+Grouped by subsystem, like the scenarios. "Data" lists the hosts whose results are in the experiment's `results/` and README: arm64 is the VirtualBox VM on Apple silicon; Skylake is an Intel Xeon (AWS Lightsail); Zen 2 is an AMD EPYC 7R32 (AWS EC2).
 
-Each experiment's README has the method and the results measured so far, with the environment they were measured in. `REPEAT=N` (default 5) sets the repetitions per data point; tables report median, min and max. An experiment whose requirements are not met prints `skip:` and why.
+| Area | Experiment | Question | Needs | Data |
+| --- | --- | --- | --- | --- |
+| CPU | [false-sharing](experiments/false-sharing/) | How much slower is it when threads write neighbouring variables in one cache line? | 2+ CPUs | arm64, Skylake, Zen 2 |
+| CPU | [syscall-vdso](experiments/syscall-vdso/) | What does one system call cost, and how much does the vDSO save? | anything | arm64, Skylake, Zen 2 |
+| CPU | [cpufreq-tail](experiments/cpufreq-tail/) | How much does the CPU frequency governor change tail latency? | writable cpufreq (usually bare metal) | none yet |
+| CPU | [cgroup-cpu](experiments/cgroup-cpu/) | With one CPU's worth of cgroup limit, what do 1, 2 and 4 threads of a CPU-bound program get, under a `cpu.max` quota and under `cpuset`? | root, cgroup v2 | arm64 |
+| memory | [thp](experiments/thp/) | What do transparent huge pages change for random access and for page faults? | THP not `never` | arm64, Zen 2 |
+| memory | [numa](experiments/numa/) | How much slower is memory on the other NUMA node? | 2+ NUMA nodes | none yet |
+| memory | [pagecache-reclaim](experiments/pagecache-reclaim/) | Once page cache fills memory, how much slower does getting new memory become? | root, cgroup v2 | arm64, Zen 2 |
+| memory | [malloc](experiments/malloc/) | How do glibc malloc (ptmalloc), tcmalloc and jemalloc compare in throughput, CPU and memory? | tcmalloc/jemalloc libraries (`lab setup` installs them; a missing one is skipped) | arm64 |
+| disk | [disk-fio](experiments/disk-fio/) | How do block size, random vs sequential, read vs write, and direct vs buffered I/O change disk performance? | fio, python3, free space for the test file (1G) | arm64 |
+| disk | [io-scheduler](experiments/io-scheduler/) | What does the block I/O scheduler (none, mq-deadline, bfq, kyber) change for throughput and for latency under contention? | root, fio, python3, a disk with a selectable scheduler | arm64 |
+| network | [socket-buffer](experiments/socket-buffer/) | How much do TCP and UDP socket buffer sizes limit throughput, with and without network delay? | root, iperf3, python3, tc | arm64 |
+| network | [latency-throughput](experiments/latency-throughput/) | How does network latency (RTT) change TCP and UDP throughput, for bulk transfers and for short fetches? | root, iperf3, python3, tc; ethtool (without it netem loss is far too weak) | arm64 |
+| network | [tcp-congestion](experiments/tcp-congestion/) | How do reno, cubic and bbr compare across latency, loss, jitter, socket buffer size and bottleneck queue depth? | root, iperf3, python3, tc; ethtool (as above); the tcp_bbr module, or bbr is skipped | arm64 |
+
+Each experiment's README has the method and the results measured so far, with the environment they were measured in. `REPEAT=N` (default 5) sets the repetitions per data point; tables report median, min and max.
+
+When requirements are not met:
+- If the host cannot run the experiment at all (one NUMA node, no writable cpufreq, THP set to `never`, a disk with only one scheduler), it prints `skip:` and why.
+- If a required tool is missing, it stops with an error.
+- If an optional part is missing (an allocator, bbr), that part is skipped and the rest runs.
+
+Experiments that change system settings (sysctls, lo's MTU and offloads, qdiscs, the disk scheduler, kernel modules) restore them when they exit, also after an error. The network experiments run over lo only.
 
 ## Recording a run
 
