@@ -66,9 +66,22 @@ Median of 5 runs ([CSV](results/ubuntu2204-20261213-064444.csv), with min/max th
   - With a 10 ms period, the wait shrinks to about 7–10 ms, but it now hits every 10 ms, so it reaches the p99.
   - Throughput is slightly lower, from the more frequent throttling and unthrottling.
 - **cpuset gives short, regular waits instead of stalls.**
-  - The threads take turns on one CPU, each running for about a time slice, so a unit waits about 3 ms for every other runnable thread: 3.2 ms with 2 threads, 9.2 ms with 4.
-  - That is the scheduler's `base_slice_ns` (2.1 ms here), enforced at the timer tick.
-  - There is no throttling: `nr_throttled` stays 0.
+  - cpuset limits *where* the threads run, not *how much* CPU time they get. Nothing is frozen: `nr_throttled` stays 0. The threads queue for the one CPU instead.
+  - The scheduler (EEVDF in kernel 6.8) lets a thread run for one time slice, `base_slice_ns`: 2.1 ms here (`/sys/kernel/debug/sched/base_slice_ns`). The kernel scales it with the number of CPUs.
+  - The slice is checked only at the timer tick, every 1 ms with `CONFIG_HZ=1000` as here. A thread that has used up its 2.1 ms runs on to the next tick, so it really runs about 3 ms.
+  - A unit needs only ~0.15 ms of CPU. When its thread is switched out, it waits one slice for every other runnable thread: about (threads − 1) × 3 ms.
+
+    | threads | expected wait | measured p99 |
+    | --- | --- | --- |
+    | 2 | 1 × 3 = 3 ms | 3.2 ms |
+    | 4 | 3 × 3 = 9 ms | 9.2 ms |
+
+  - Throughput is about one CPU either way, but the latency differs in shape:
+    - a quota (`cpu.max`) gives rare long stalls, up to nearly one period, while the cgroup waits for the next period;
+    - cpuset gives frequent short waits, while each thread waits its turn.
+  - **To tell them apart:**
+    - If `nr_throttled` and `throttled_usec` in `cpu.stat` grow, it is the quota.
+    - If they stay at 0 but latency is high, the threads are queueing for too few CPUs. This shows in `/proc/pressure/cpu` and in scheduling delay.
 
 **In short:**
 - Under a 1-CPU limit, a CPU-bound program gains no throughput from more threads.
