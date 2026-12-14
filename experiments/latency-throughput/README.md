@@ -59,9 +59,29 @@ Median of 5 runs ([CSV](results/ubuntu2204-20261213-092146.csv), with min/max, r
 ### Reading the results
 
 - **A long TCP transfer is window / RTT.**
-  - From 5 ms up, RTT × throughput is nearly constant, 17–20 Gbit/s·ms: a window of about 2.3 MB. Doubling the RTT halves the throughput: 1812 Mbit/s at 10 ms, 367 at 50, 184 at 100.
-  - The window is only about 37% of `tcp_rmem` max (6 MB), so the `ceiling` column is an upper bound, not a forecast.
-  - The receive buffer counts memory (each packet's buffer overhead), not payload. With 1500-byte packets a segment costs several KB of buffer, and the kernel advertises only the payload share as window.
+  - **What the window is.** TCP may have at most one window of unacknowledged data on the way. The sender puts a window's worth on the path, then waits one RTT for its acknowledgements before it may send more. So at most one window goes out per RTT:
+    - throughput = window / RTT;
+    - window = throughput × RTT.
+  - **The window, from the measurements.** From 5 ms up, throughput × RTT is nearly the same at every RTT, about 18 Mbit, which is 2.3 MB:
+
+    | RTT | throughput | throughput × RTT | in bytes |
+    | --- | --- | --- | --- |
+    | 10 ms | 1812 Mbit/s | 18.1 Mbit | 2.27 MB |
+    | 50 ms | 367 Mbit/s | 18.4 Mbit | 2.29 MB |
+    | 100 ms | 184 Mbit/s | 18.4 Mbit | 2.30 MB |
+
+    Whatever the RTT, about 2.3 MB is on the way at any time: the window, not the path, sets the speed. With the window fixed, doubling the RTT halves the throughput: every 50 ms 2.3 MB is 367 Mbit/s, every 100 ms it is 184.
+  - That average window is only about 37% of `tcp_rmem` max (6 MB), so the `ceiling` column is an upper bound, not a forecast. Two effects add up. A snapshot with `ss -tmi`, 6 s into a 50 ms cubic run under the same settings, shows both:
+    - **The receiver advertises at most ~60% of its buffer.** The buffer had grown to its maximum (`skmem` `rb6291456`, 6 MB), but the receiver's window limit, `rcv_ssthresh`, was 3758688 (3.6 MB).
+      - The receive buffer counts memory, not payload: each 1448-byte segment is charged with its packet's whole buffer (`truesize`, with the `sk_buff` overhead).
+      - The kernel (6.x: `scaling_ratio`) turns the buffer into a window by the payload share it observes.
+      - With the full 3.6 MB window, 50 ms allows about 570 Mbit/s. The sender's `cwnd` was 2242 × 1448 ≈ 3.2 MB, at that limit.
+      - Runs that kept a full window came close: bbr's 489 Mbit/s and the jitter rows' ~524 Mbit/s in [tcp-congestion](../tcp-congestion/).
+    - **The window takes seconds to grow, and the table is an average.**
+      - The receive buffer is autotuned up step by step, each RTT from what arrived in the last one. cubic's `cwnd` also grows slowly once HyStart ends slow start early.
+      - Over 5 s, of which only the first is not counted, the early seconds run with a smaller window: on average about 2.3 MB, or 367 Mbit/s at 50 ms.
+      - This is also why repeated runs jump between two levels (about 230 and 520 Mbit/s in tcp-congestion): it depends on whether the window filled up in time.
+    - So the usable window is at most ~60% of `tcp_rmem` max (3.6 MB here). A short transfer averages less, and a longer run gets closer to 60%.
   - To go faster on a long path, raise `tcp_rmem`'s third value (see [socket-buffer](../socket-buffer/)).
 - **A short request is a number of round trips, whatever the bandwidth.**
   - A new connection pays one RTT for the handshake. Slow start then sends 10 segments (14.5 KB), then 20, 40 and so on, one flight per RTT.

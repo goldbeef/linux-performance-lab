@@ -51,6 +51,17 @@ Test VM: VirtualBox on Apple silicon, 4 vCPU, 3.7 GiB, Ubuntu 22.04, kernel 6.8.
 
 Median of 5 runs ([CSV](results/ubuntu2204-20261213-070501.csv), with min/max). Alone, the probe reads in about 150 µs (see disk-fio), so everything above that is waiting.
 
+### How the four differ
+
+| scheduler | what it decides | tells processes apart | how it protects latency |
+| --- | --- | --- | --- |
+| `none` | nothing: requests go to the device in arrival order | no | it does not |
+| `mq-deadline` | the order: sorted by sector, reads before writes, each request with a deadline | no, only reads from writes | a request that passes its deadline (500 ms read, 5 s write) jumps the queue |
+| `kyber` | how many requests of each class (reads, synchronous writes, other) are at the device at once | no, only by request class | when a class misses its latency target (2 ms for reads), the other classes get fewer slots |
+| `bfq` | who uses the disk: one queue per process, served in turns with a budget each | **yes** | each process gets a share of disk time; it waits briefly for a synchronous reader's next request (idling) |
+
+Only `bfq` can tell the probe from the bulk job, and that is the result in the table above.
+
 ### Reading the results
 
 - **Alone, the scheduler matters little,** except `bfq`.
@@ -59,9 +70,19 @@ Median of 5 runs ([CSV](results/ubuntu2204-20261213-070501.csv), with min/max). 
   - `kyber` had the best tail (p99 1.6 ms): it limits how many requests it sends to the device at once to keep read latency near its target (`read_lat_nsec`, 2 ms).
 - **Under contention, only `bfq` protected the small requests.**
   - With `none`, `mq-deadline` and `kyber`, the probe's request queues behind the bulk job's 16 outstanding 1M requests. Its median latency goes from ~150 µs to 2–24 ms, and it completes only 46–117 reads a second.
-  - `mq-deadline` sorts requests and favours reads, but its deadlines (500 ms for reads, 5 s for writes) are far above these delays, so it never steps in.
-  - `kyber` throttles by request class (reads, synchronous writes, other). In the read test the probe and the bulk job are both reads, and against the writer it did not help either.
-  - `bfq` gives each process its own queue and a share of the disk's time, and briefly waits for a synchronous reader's next request instead of handing the disk to the bulk job. The probe keeps its unloaded latency: p50 140 µs, 7–40× the IOPS of the others.
+  - **The device's own queue explains it.**
+    - The disk takes 128 requests at once (`/sys/block/sda/device/queue_depth`). The bulk job's 16 plus the probe's 1 fit, so every request goes straight to the device.
+    - A scheduler can only reorder requests it still holds, and here it holds none.
+    - The probe waits behind the 1M requests already at the device. A full queue of 16 × 1 MB at about 1000 MB/s takes ~16 ms, and a probe arriving at a random moment waits about half of it: ~8 ms. The measured p50 is 7.4–8.6 ms, and 1 / 8.7 ms ≈ 115 IOPS.
+  - `mq-deadline` sorts requests and favours reads, but only among the requests it holds. Its deadlines (500 ms for reads, 5 s for writes) are far above these delays, so it never steps in.
+  - `kyber` limits by request class (reads, synchronous writes, other). In the read test the probe and the bulk job are both reads: one class to kyber.
+    - Against the writer it should have cut the writes' slots once read latency passed its 2 ms target, but the probe's p99 stayed at 62 ms.
+    - Why is not established here; the host-cached virtual disk may not show kyber the latency it reacts to.
+  - **`bfq` keeps the probe at its unloaded latency** (p50 140 µs), with 7–40× the IOPS of the others:
+    - each process has its own queue, and the disk's time goes to the queues in turns;
+    - `bfq` decides what to dispatch by whose turn it is, instead of passing all of the bulk job's requests to the device, so the probe does not wait behind 16 MB;
+    - when the probe's single synchronous read completes, `bfq` waits briefly for its next one (idling) instead of handing the disk back to the bulk job;
+    - a process issuing few, small, synchronous requests counts as interactive, and its weight is raised for a while (weight-raising).
   - The bulk job lost nothing: 1021 and 562 MB/s, as high as any.
 - **`bfq`'s tail is not steady.** Its probe p99 varied between runs from 0.24 to 23 ms (reads) and from 0.22 to 129 ms (writes), against a steadier 20–80 ms for the others. Its medians are far better, but its p99 is the least predictable.
 
@@ -70,4 +91,5 @@ Median of 5 runs ([CSV](results/ubuntu2204-20261213-070501.csv), with min/max). 
 - When a latency-sensitive process shares a disk with bulk I/O, `bfq` keeps the small requests fast. Of these four schedulers it is the only one that separates processes. It costs CPU and some IOPS, and its tail is less steady.
 - `kyber` trims tail latency for a single workload but does not separate processes.
 - `bfq` also honours `ionice` priorities, and per-cgroup weights (`io.bfq.weight`). The other schedulers do not. On cgroup v2, `io.max` and `io.latency` (see the scenario [cgroup-io-throttle](../../scenarios/cgroup-io-throttle.sh)) isolate workloads under any scheduler.
+- The deeper the device's own queue (NVMe: up to thousands), the fewer requests a scheduler holds, and the less a scheduler that only reorders (`mq-deadline`) can do. A scheduler that limits what it dispatches (`bfq`, `kyber`) keeps requests back and so can still choose who goes first.
 - This VM's virtual disk hides most of the device's own queueing. On real NVMe or spinning disks the numbers will differ, especially for `mq-deadline` on spinning disks, where sorting by sector matters.
