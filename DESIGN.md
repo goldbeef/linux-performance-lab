@@ -11,8 +11,8 @@ The lab has two parts, plus a rule for where the load comes from:
 | Part | Contents | Used for |
 | --- | --- | --- |
 | Fault scenarios (`scenarios/`) | 36 injectable performance problems, each with a known root cause, expected symptoms and a self-check | Diagnosis practice; the evaluation set for perfdiag (PT1); "symptom → tool → root cause" material for blog posts |
-| Experiments (`experiments/`) | 6 controlled experiments, each answering one question with numbers | A blog series; baseline workloads for PT3 regression detection |
-| Where the load comes from | Stock tools first (stress-ng, fio, iperf3, netperf, tc, ...); small hand-written C demos (10) only where stock tools cannot produce the behaviour | Less code, trustworthy results, and readers can reproduce with the same tools |
+| Experiments (`experiments/`) | 13 controlled experiments, each answering one question with numbers | A blog series; baseline workloads for PT3 regression detection |
+| Where the load comes from | Stock tools first (stress-ng, fio, iperf3, netperf, tc, ...); small hand-written C demos (12) only where stock tools cannot produce the behaviour | Less code, trustworthy results, and readers can reproduce with the same tools |
 
 Design principles:
 
@@ -25,7 +25,7 @@ Design principles:
 
 ## Architecture
 
-The lab is one bash entry point, `lab`, plus a set of scenario scripts (which call stock tools) and a few C demos. The target machine needs bash, make, a C compiler and the tools the scenarios use (`lab setup` installs them). No Go or Python.
+The lab is one bash entry point, `lab`, plus a set of scenario scripts (which call stock tools) and a few C demos. The target machine needs bash, make, a C compiler and the tools the scenarios use (`lab setup` installs them). No Go. `lab` itself does not use Python. python3 appears only where it is the simplest tool: as a load generator in one scenario (udp-burst: the slow UDP receiver and its bursty sender), to read fio's and iperf3's JSON output in five experiments (disk-fio, io-scheduler and the network ones), and as a small fetch client and server in latency-throughput.
 
 ### Layout
 
@@ -162,7 +162,7 @@ Every `verify()` uses deltas within a sampling window, never totals since boot, 
 
 ## Experiments
 
-The 6 experiments cover the topics listed in the PT2 idea. Each answers one question with numbers from a controlled comparison, and can become one blog post.
+The first 6 experiments cover the topics listed in the PT2 idea. Seven more were added on 2026-12-13: memory allocators, cgroup CPU limits, disk I/O and I/O schedulers, and network throughput (socket buffers, latency, congestion control). Each answers one question with numbers from a controlled comparison, and can become one blog post.
 
 | Experiment | Question | Method (control) | Main metrics | Needs |
 | --- | --- | --- | --- | --- |
@@ -172,6 +172,13 @@ The 6 experiments cover the topics listed in the PT2 idea. Each answers one ques
 | numa | How much slower is remote NUMA memory than local? | exp-ptrchase with `numactl --cpunodebind=0` + `--membind=0/1`: pointer chase (latency) and sequential reads (bandwidth) | ns per access, GB/s, remote/local ratio | ≥ 2 NUMA nodes, otherwise skipped |
 | pagecache-reclaim | Once page cache fills memory, how much worse does allocation latency get? | Inside a memcg with `memory.max=512M`, exp-alloclat repeatedly allocates and touches 64M; the control has no file reads, the test has a background reader streaming a large file through the cache | per-allocation p50 / p99 / max, pgscan_direct | cgroup v2 |
 | cpufreq-tail | How much does the CPU frequency governor change tail latency? | lab-latprobe under governor=performance vs. powersave/schedutil (switched via sysfs); optionally limit C-state depth | p50 / p99 of work_us and total_us | writable cpufreq (VMs usually have none), otherwise skipped |
+| malloc | How do glibc malloc (ptmalloc), tcmalloc and jemalloc compare in throughput, CPU and memory? | exp-allocbench, the same binary plain and under `LD_PRELOAD` of each allocator (it prints which library provides `malloc`); workloads: thread-local churn, cross-thread frees (producer/consumer), fragmentation (fill, free 90%, refill with larger blocks) | Mops/s, CPU ns per op, sys %, page faults, RSS after each phase | tcmalloc/jemalloc packages, otherwise skipped |
+| cgroup-cpu | With one CPU's worth of cgroup limit, what do 1, 2 and 4 threads of a CPU-bound program get? | exp-cpuwork (fixed work units) with no limit, `cpu.max` 1 CPU per 100 ms and per 10 ms, and `cpuset` on one CPU | units/s, CPUs used, unit latency p50 / p99 / p99.9 / max, `cpu.stat` throttling | root, cgroup v2 |
+| disk-fio | How do block size, random vs sequential, read vs write, and direct vs buffered I/O change disk performance? | fio, psync at queue depth 1, on a prefilled 1G file: {randread, randwrite, read, write} × {4k, 64k, 1M} × {O_DIRECT, buffered (with `end_fsync` for writes)} | IOPS, MB/s, mean and p99 latency, CPU usr / sys | fio, python3, free space |
+| io-scheduler | What does the block I/O scheduler change, for throughput and for latency under contention? | fio under none, mq-deadline, bfq and kyber (modules loaded if needed, the original restored): 4k random reads at queue depth 32 alone; a 4k queue-depth-1 probe next to 1M sequential reads, then writes | IOPS; the probe's IOPS, p50, p99; bulk MB/s | root, fio, python3, a disk with a selectable scheduler |
+| socket-buffer | How much do TCP and UDP socket buffer sizes limit throughput? | iperf3 over lo with `-w` 16K–4M and without (autotuning), at RTT 0 / 10 / 50 ms (netem); one row with `rmem_max` at its default, where a 4M request is silently cut; UDP at 2 Gbit/s | Mbit/s vs. the window limit (buffer / RTT), granted buffer sizes, retransmits, UDP loss | root, iperf3, python3, tc |
+| latency-throughput | How does network latency (RTT) change TCP and UDP throughput? | lo at MTU 1500 with offloads off; netem RTT 0–100 ms: iperf3 TCP bulk, TCP bulk with 0.1% loss (vs. the Mathis estimate), new-connection fetches of 64K / 1M / 16M, UDP at 500 Mbit/s | Mbit/s, time to last byte, retransmits, UDP loss | root, iperf3, python3, tc |
+| tcp-congestion | How do reno, cubic and bbr compare across latency, loss, jitter, socket buffer and bottleneck queue? | iperf3 `-C` per connection (system default unchanged) over 8 network profiles on lo: LAN, 50 ms WAN, + 0.1% / 1% loss, + jitter, + 200K buffer, and a 100 Mbit/s tbf bottleneck with a 100 KB or 5 MB queue | Mbit/s, ratio to cubic, retransmits, mean RTT (queueing) | root, iperf3, python3, tc, tcp_bbr module |
 
 Conventions for experiment results:
 
@@ -179,6 +186,8 @@ Conventions for experiment results:
 - Each data point is repeated 5 times; reports give the median, min and max, to avoid single-run noise.
 - The CSV header records the environment: kernel version, CPU model, core count, virtualisation, THP / governor settings.
 - Conclusions in a README must state the environment they were measured in. Numbers from VMs are labelled as such and not mixed with bare-metal numbers.
+- An experiment that changes system settings (sysctls, lo's MTU and offloads, qdiscs, the disk scheduler, kernel modules) restores them on exit, also on failure. The settings that matter for the result go into the CSV header.
+- Remove effects that are not the subject. Examples from the network experiments: lo's GSO made netem drop whole 64 KB packets; lo's 1000-packet backlog dropped slow-start bursts; the TCP metrics cache carried one run's `ssthresh` into the next; netem's own `limit` did not bound its queue. Each was found by a result that did not fit, and fixed before the data was kept.
 
 ## Tool choices
 
@@ -189,17 +198,18 @@ Rule: use a stock tool whenever there is one; write a small C demo only where th
 | Tool | Used for | Used by |
 | --- | --- | --- |
 | stress-ng | CPU, scheduling and memory load: `--cpu` `--null` `--switch` `--hrtimers` `--exec` `--vm` `--stream`. Notes: `--vm-bytes` is the total across all vm workers, and `N%` means a percentage of *free* memory, not of available memory; stressors change between versions (0.13 on the arm64 VM, 0.20 on x86), so each is checked on both | most CPU and memory scenarios, membw-noisy-neighbor |
-| fio | Disk load and IO latency percentiles: direct random writes, fdatasync, mmap random reads | io-latency, fsync-storm, page-cache-thrash, memory-pressure, thp-compaction |
+| fio | Disk load and IO latency percentiles: direct random writes, fdatasync, mmap random reads | io-latency, fsync-storm, page-cache-thrash, memory-pressure, thp-compaction; disk-fio, io-scheduler |
 | dd | The simplest sequential buffered / direct writes | dirty-writeback-stall, cgroup-io-throttle |
 | bash builtin `[ -e ]` | One stat() per call without forking, to create huge numbers of negative dentries | dentry-bloat |
-| tc netem | Loss, delay, jitter | net-loss, net-delay-jitter, tcp-small-buffers |
+| tc netem, tbf | Loss, delay, jitter; tbf for a rate-limited bottleneck with a queue bounded in bytes | net-loss, net-delay-jitter, tcp-small-buffers; socket-buffer, latency-throughput, tcp-congestion |
 | iptables + conntrack | Filling the connection tracking table | conntrack-full |
 | netperf | TCP_RR request/response latency (victim) | net-loss, net-delay-jitter |
-| iperf3 | TCP throughput, high-pps UDP | tcp-small-buffers, udp-rcvbuf-overflow, softirq-hotspot |
+| iperf3 | TCP throughput, high-pps UDP; `-w` buffer sizes, `-C` congestion control | tcp-small-buffers, udp-rcvbuf-overflow, softirq-hotspot; socket-buffer, latency-throughput, tcp-congestion |
 | cyclictest (rt-tests) | Scheduling wakeup latency victim; reports avg / max and a histogram | CPU scenarios |
 | perf | `bench sched pipe` and `bench syscall basic` as references; tracepoint counts in verify | context-switch-storm, syscall-vdso, dirty-writeback-stall |
 | numactl | Binding to NUMA nodes | numa |
-| cgroup v2 (writing /sys/fs/cgroup directly) | cpu.max, memory.high / max, io.max | cgroup-throttle, memcg-reclaim, page-cache-thrash, cgroup-io-throttle, pagecache-reclaim |
+| tcmalloc, jemalloc (distribution packages) | Swapped in with `LD_PRELOAD`, so one benchmark binary runs under each allocator | malloc |
+| cgroup v2 (writing /sys/fs/cgroup directly) | cpu.max, cpuset, memory.high / max, io.max | cgroup-throttle, memcg-reclaim, page-cache-thrash, cgroup-io-throttle, pagecache-reclaim, cgroup-cpu |
 
 Observation and diagnosis tools (sysstat, perf, bpftrace, bcc) are not used for injection; they appear only as suggested commands in `#@ observe`.
 
@@ -219,6 +229,8 @@ All demos share `workloads/common.h` (timing, sampled percentiles, size parsing,
 | exp-syscall | ns/op of `clock_gettime` through the vDSO vs. really entering the kernel, and similar calls | perf bench syscall measures only getppid and cannot compare with the vDSO | syscall-vdso |
 | exp-ptrchase | Random pointer chase and sequential reads, optional madvise hugepage, used with numactl node binding | lmbench lat_mem_rd is not widely packaged and has no madvise option; Intel MLC is x86-only | thp, numa |
 | exp-alloclat | Repeatedly allocates and touches 64M, records percentiles of the time per round | No stock tool measures "one allocation plus its page faults" | pagecache-reclaim |
+| exp-allocbench | malloc workloads (thread-local churn, cross-thread frees, fragmentation) with throughput, CPU time, page faults and RSS per phase; prints which library provides `malloc` | Allocator benchmarks either link one allocator or measure only throughput, not RSS after freeing | malloc |
+| exp-cpuwork | T threads run fixed CPU work units; prints units/s, CPUs used and the latency of one unit up to p99.9 | stress-ng --cpu reports throughput only, and a quota stall shows only in the tail of per-unit latency | cgroup-cpu |
 
 C rather than C++: the demos are small, and C has the fewest build dependencies. They can move to C++ if that ever helps.
 
@@ -282,7 +294,7 @@ The run also found a stray fio from dirty-writeback-stall, left by perfdiag's te
 The work proceeds in four stages. As of 2026-12-09, stages 1 and 2 are done, stage 3 is nearly done, and stage 4 has its first full perfdiag eval (30 of 31 after fixes; see above).
 
 - **Stages 1 and 2**: the `lab` command, `lib/scenario.sh`, 10 C demos and all 31 scenarios are written. A full `lab verify` passes 31 of 31 with no leftovers on both test hosts: an arm64 VM (VirtualBox on Apple silicon, Ubuntu 22.04, kernel 6.8, 4 vCPU, 3.8 GB) and an x86-64 AWS EC2 c5a.xlarge (AMD EPYC 7R32, Ubuntu 26.04, kernel 7.0, 4 vCPU, 7.6 GB, EBS disk). Margins are thin on x86 for fork-storm, softirq-hotspot and membw-noisy-neighbor (within 20% of the threshold); README lists the measured values. Since then (2026-12-10) five scenarios moved over from perfdiag, making 36; they pass on the arm64 VM and on an x86 t2.medium (2 vCPU), where three checks had to change: arp-unreachable checks failed resolutions instead of queue drops, fork-storm's threshold scales with the CPU count (150/s per CPU, which also clears its thin x86 margin: 1.1 k/s against 600 on the c5a), and membw-noisy-neighbor skips with fewer than 2 CPUs outside the victim's core. A full 36-scenario run on one 4-vCPU x86 host is still to do. The other two thin margins were reworked on a c3.2xlarge (8 vCPU), where both old checks failed outright: softirq-hotspot is now judged by CPU0's softirq time instead of its share of the NET_RX count, and membw-noisy-neighbor sizes the service's working set to the L3; three runs each pass with wide margins there and on the arm64 VM.
-- **Stage 3**: all 6 experiments are written. false-sharing, syscall-vdso, thp and pagecache-reclaim have data from three CPUs: Apple silicon (VM), Intel Skylake-SP (AWS Lightsail; syscall-vdso and false-sharing only) and AMD Zen 2 (AWS EC2), written up in their READMEs with the CSVs in `results/`. numa and cpufreq-tail need bare metal: every host so far had one NUMA node and no writable cpufreq.
+- **Stage 3**: all 6 experiments are written. false-sharing, syscall-vdso, thp and pagecache-reclaim have data from three CPUs: Apple silicon (VM), Intel Skylake-SP (AWS Lightsail; syscall-vdso and false-sharing only) and AMD Zen 2 (AWS EC2), written up in their READMEs with the CSVs in `results/`. numa and cpufreq-tail need bare metal: every host so far had one NUMA node and no writable cpufreq. Seven more experiments were added on 2026-12-13 (malloc, cgroup-cpu, disk-fio, io-scheduler, socket-buffer, latency-throughput, tcp-congestion); so far they have data from the arm64 VM only. Their x86 runs are still to do, malloc first.
 
 ### What the second platform found
 
@@ -303,7 +315,7 @@ The first x86 run failed 6 of 31 scenarios that all passed on the arm64 VM, and 
 
 ```
 [1 Skeleton & migration] ──▶ [2 More scenarios] ──▶ [3 Experiments]      ──▶ [4 Evaluation & content]
- lab CLI and libraries        remaining 24 scenarios  6 experiments, run.sh   full perfdiag eval
+ lab CLI and libraries        remaining 24 scenarios  13 experiments, run.sh  full perfdiag eval
  lab setup installs tools     remaining C demos       one data set each on     pass rate per scenario
  migrate inject.sh scenarios  lab check                arm64 and x86 hosts     blog series
                                                       results in READMEs
