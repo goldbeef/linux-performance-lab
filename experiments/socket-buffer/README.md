@@ -108,9 +108,23 @@ Median of 5 runs ([CSV](results/ubuntu2204-20261213-083201.csv), with min/max an
   - A fixed 4M buffer beat it (4282 and 898), because the doubled 8 MB holds a larger window than autotuning may use.
   - For long fat paths, raise `tcp_rmem`'s third value (and `tcp_wmem`'s) instead of setting buffers in the application.
 - **Setting `SO_RCVBUF` yourself turns autotuning off, and `rmem_max` caps it silently.**
-  - An application that asks for 4M under the default `rmem_max` gets 416K, without an error.
-  - It then ran at 176 Mbit/s at 10 ms and 38 at 50 ms: 1/15 of autotuning, which it would have had by not setting anything.
-  - `getsockopt` shows the real size. When an application sets buffers, raise `net.core.rmem_max` and `wmem_max` too.
+  - **Autotuning stops.**
+    - Without a setting, the kernel grows each connection's receive buffer from what arrives per RTT, up to `tcp_rmem` max (6 MB).
+    - `setsockopt(SO_RCVBUF)` marks the socket as locked by the user (`SOCK_RCVBUF_LOCK`). The autotuning code (`tcp_rcv_space_adjust`) skips such sockets, so the buffer stays at the set size whatever the RTT.
+    - `SO_SNDBUF` does the same for the send buffer.
+  - **The size is capped without an error.** The kernel takes min(request, `rmem_max`) × 2.
+    - A request for 4 MB under the default `rmem_max` gives 2 × 212992 = 425984 bytes (416 KB).
+    - `setsockopt` still returns success; only `getsockopt` shows the real size.
+  - **Together they are worse than not setting anything.** The capped row ran at 176 Mbit/s at 10 ms and 38 at 50 ms. Autotuning gave 2609 and 530: about 15× more.
+  - **Where this happens:** many programs have a buffer option, for example nginx's `rcvbuf=`, Java's `setReceiveBufferSize()`, iperf's `-w`, and the socket buffer settings of databases and message queues. Under the default `rmem_max`, the larger the setting, the more likely it slows the connection down.
+  - **When to set it:** the TCP window scale is agreed in the handshake, from the buffer at that time. Set the buffer before `connect()` or `listen()`; a larger buffer set later cannot be advertised in full.
+  - **How to check:**
+    - In `ss -tm`, `skmem`'s `rb` is the receive buffer and `tb` the send buffer. A long-lived connection whose `rb` stays at a small fixed value, such as 425984, was most likely set by the application.
+    - In the program, read the size back with `getsockopt` right after setting it.
+  - **What to do:**
+    - Best: do not set it, and leave it to autotuning. If more is needed, raise `tcp_rmem`/`tcp_wmem`'s third values.
+    - If it must be set: raise `net.core.rmem_max`/`wmem_max` to at least the request, and set it before the connection is made.
+    - A process with `CAP_NET_ADMIN` can bypass `rmem_max` with `SO_RCVBUFFORCE`/`SO_SNDBUFFORCE`, but this is rarely the right fix.
 - **UDP needs the buffer only for bursts.** At 2 Gbit/s on `lo` every size kept up with the rate. The smallest buffer lost 2.7%, and the default 208K 1.1%, when the receiver thread was briefly descheduled.
   - Loss was not monotonic between 64K and the default; at these sizes it depends on scheduling more than on the buffer.
   - On a real host with a slower receiver (a busy application, softirq on another CPU), `rmem_default` is often too small. Drops show as `RcvbufErrors` in `/proc/net/snmp` (`nstat -az UdpRcvbufErrors`).
